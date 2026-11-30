@@ -249,6 +249,135 @@ function getAssociationFilter(options: UnknownRecord): string {
 }
 
 /**
+ * 汇总条件运算符的展示文案。
+ */
+const ROLLUP_OPERATORS: Record<string, string> = {
+  Equal: '等于',
+  NotEqual: '不等于',
+  Contains: '包含',
+  Like: '包含',
+  NotContains: '不包含',
+  NotLike: '不包含',
+  In: '被包含于',
+  ContainedIn: '被包含于',
+  NotIn: '不被包含于',
+  NotContainedIn: '不被包含于',
+  IsNull: '为空',
+  IsBlank: '为空',
+  NotNull: '不为空',
+  IsNotNull: '不为空',
+  NotBlank: '不为空',
+  Above: '大于',
+  GreaterThan: '大于',
+  AboveOrEqual: '大于等于',
+  GreaterThanOrEqual: '大于等于',
+  Below: '小于',
+  LessThan: '小于',
+  BelowOrEqual: '小于等于',
+  LessThanOrEqual: '小于等于',
+  StartWith: '开头是',
+  EndWith: '结尾是'
+};
+
+/**
+ * 汇总条件值：固定值直接展示，字段引用去掉当前表前缀。
+ */
+function formatRollupValue(value: unknown, valueType: string, tableCode: string): string {
+  if (value === null || value === undefined) {
+    return '';
+  }
+
+  const text = String(value);
+  return valueType === 'PropertyName' ? stripTablePrefix(text, tableCode) : text;
+}
+
+/**
+ * 格式化汇总条件（Expression）。
+ * Expression 为二维数组：外层是 OR 组，内层是 AND 条件。
+ */
+function formatRollupExpression(expression: unknown, tableCode: string): string {
+  const parsed = parseJsonValue(expression);
+  if (!Array.isArray(parsed)) {
+    return '';
+  }
+
+  const groups: string[] = [];
+  parsed.forEach((group) => {
+    const items = Array.isArray(group) ? group : [group];
+    const conditions: string[] = [];
+    items.forEach((item) => {
+      const condition = getRecord(item);
+      if (!condition) {
+        return;
+      }
+
+      const propertyName = getString(condition, 'PropertyName');
+      if (!propertyName) {
+        return;
+      }
+
+      const operator = getString(condition, 'Operator');
+      const operatorText = ROLLUP_OPERATORS[operator] || operator || '等于';
+      const valueType = getString(condition, 'ValueType');
+      if (valueType === 'PropertyName') {
+        conditions.push(`${propertyName} ${operatorText} 本表字段`);
+        return;
+      }
+
+      const valueText = formatRollupValue(condition.Value, valueType, tableCode);
+      if (!valueText) {
+        return;
+      }
+
+      conditions.push(`${propertyName} ${operatorText} 固定值 ${valueText}`);
+    });
+
+    if (conditions.length > 0) {
+      groups.push(conditions.join(' AND '));
+    }
+  });
+
+  if (groups.length === 0) {
+    return '';
+  }
+
+  return groups.length === 1 ? groups[0] : `(${groups.join(') OR (')})`;
+}
+
+/**
+ * 格式化汇总控件的配置：数据来源字段和汇总条件。
+ */
+function formatRollupSettings(rollupSettings: unknown, tableCode: string): string {
+  const parsed = parseJsonValue(rollupSettings);
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return '汇总配置未设置';
+  }
+
+  const descriptions: string[] = [];
+  parsed.forEach((setting) => {
+    const rollupSetting = getRecord(setting);
+    if (!rollupSetting) {
+      return;
+    }
+
+    const propertyMapping = getRecord(parseJsonValue(rollupSetting.PropertyMapping));
+    const sourceSchemaCode = getString(rollupSetting, 'SourceSchemaCode');
+    const sourcePropertyName = propertyMapping ? getString(propertyMapping, 'SourcePropertyName') : '';
+    if (!sourceSchemaCode || !sourcePropertyName) {
+      descriptions.push('汇总配置不完整');
+      return;
+    }
+
+    const condition = formatRollupExpression(rollupSetting.Expression, tableCode);
+    descriptions.push(condition
+      ? `统计：${sourceSchemaCode}.${sourcePropertyName}；条件：${condition}`
+      : `统计：${sourceSchemaCode}.${sourcePropertyName}`);
+  });
+
+  return descriptions.length > 0 ? descriptions.join('；') : '汇总配置不完整';
+}
+
+/**
  * 依次拼接非空的备注片段。
  */
 function appendDescription(description: string, ...suffixes: string[]): string {
@@ -306,18 +435,7 @@ function getDatabaseDescription(
       }
     }
   } else if (controlKey === 'FormRollup') {
-    const rollupSettings = Array.isArray(options.RollupSettings) ? options.RollupSettings : [];
-    if (rollupSettings.length === 0) {
-      description = '汇总配置未设置';
-    } else {
-      const rollupSetting = getRecord(rollupSettings[0]);
-      const propertyMapping = rollupSetting ? getRecord(rollupSetting.PropertyMapping) : undefined;
-      const sourceSchemaCode = rollupSetting ? getString(rollupSetting, 'SourceSchemaCode') : '';
-      const sourcePropertyName = propertyMapping ? getString(propertyMapping, 'SourcePropertyName') : '';
-      description = sourceSchemaCode && sourcePropertyName
-        ? `统计：${sourceSchemaCode}.${sourcePropertyName}`
-        : '汇总配置不完整';
-    }
+    description = formatRollupSettings(options.RollupSettings, tableCode);
   } else if (controlKey === 'FormAttachment' || controlKey === 'FormPhoto' || controlKey === 'FormHandSign') {
     description = '元数据表：H_BizObjectFile';
   } else if (controlKey === 'FormUser') {
