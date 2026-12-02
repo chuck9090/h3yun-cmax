@@ -383,6 +383,33 @@ function resolvePlaceholders(
 }
 
 /**
+ * 把消息动作的接收人配置转成可读文本。
+ * 接口 Receivers 是对象数组（Name/ObjectId/UnitType 等），直接 String() 会输出 [object Object]；
+ * 这里优先取 Name，缺失时回退 ObjectId，多个接收人用“、”连接。
+ */
+function resolveReceivers(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        const record = getRecord(item);
+        if (!record) {
+          return item === null || item === undefined ? '' : String(item);
+        }
+        return getString(record, 'Name') || getString(record, 'ObjectId');
+      })
+      .filter((item) => item.length > 0)
+      .join('、');
+  }
+
+  const record = getRecord(value);
+  if (record) {
+    return getString(record, 'Name') || getString(record, 'ObjectId');
+  }
+
+  return value === null || value === undefined ? '' : String(value);
+}
+
+/**
  * 从链接配置中取出可读值。
  * 链接结构为 { Type, Value, Name }，Value 为空表示未设置。
  */
@@ -508,7 +535,7 @@ function buildActionDetails(
   };
 
   // 消息类动作
-  pushIfPresent('接收人', resolvePlaceholders(getString(requestMapping, 'Receivers'), fieldLabelMap));
+  pushIfPresent('接收人', resolvePlaceholders(resolveReceivers(getField(requestMapping, 'Receivers')), fieldLabelMap));
   pushIfPresent('消息类型', getString(requestMapping, 'MessageType'));
   pushIfPresent('标题', resolvePlaceholders(getString(requestMapping, 'Title'), fieldLabelMap));
   pushIfPresent('内容', resolvePlaceholders(getString(requestMapping, 'Content'), fieldLabelMap));

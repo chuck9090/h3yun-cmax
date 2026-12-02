@@ -556,7 +556,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
            const skippedSummary = automationSummary.skippedCount > 0
              ? `, 跳过本地未同步的表单: ${automationSummary.skippedCount}`
              : '';
-           const summary = `自动化同步完成! 表单: ${automationSummary.writtenCount}, 自动化: ${automationSummary.automationCount}, 无自动化表单: ${automationSummary.emptyCount}${skippedSummary}`;
+           const summary = `【${config.appName}】自动化同步完成! 表单: ${automationSummary.writtenCount}, 自动化: ${automationSummary.automationCount}, 无自动化表单: ${automationSummary.emptyCount}${skippedSummary}`;
            vscode.window.showInformationMessage(summary);
           return;
         }
@@ -568,7 +568,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
           const targets = toLocalFormRefs(appFolderPath, config.forms);
           if (targets.length === 0) {
             fileService.updateLastSyncTime(codeFolderPath, appSuffix);
-            vscode.window.showInformationMessage('该应用下没有已同步到本地的表单，无需同步业务规则。');
+            vscode.window.showInformationMessage(`【${config.appName}】该应用下没有已同步到本地的表单，无需同步业务规则。`);
             return;
           }
 
@@ -594,7 +594,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
           const failedSummary = result.failures.length > 0
             ? `, 失败: ${result.failures.length}`
             : '';
-          const message = `业务规则同步完成! 表单: ${summary.writtenCount}, 规则: ${summary.ruleCount}, 无规则表单: ${summary.emptyCount}${skippedSummary}${failedSummary}`;
+          const message = `【${config.appName}】业务规则同步完成! 表单: ${summary.writtenCount}, 规则: ${summary.ruleCount}, 无规则表单: ${summary.emptyCount}${skippedSummary}${failedSummary}`;
 
           if (result.failures.length > 0) {
             const failureNames = result.failures.map((failure) => failure.formName).join('、');
@@ -667,7 +667,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         }
 
         if (forms.length === 0) {
-          vscode.window.showWarningMessage('该应用下没有表单');
+          vscode.window.showWarningMessage(`【${config.appName}】该应用下没有表单`);
 
           if (scope === 'all' && automationResult) {
             // 远端没有表单时先清理旧表单的自动化文件,随后按整体同步规则删除旧目录。
@@ -963,7 +963,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
           : '';
         const codeFailureFormCount = new Set(codeFailures.map((failure) => failure.formCode)).size;
         const codeFailureSummary = codeFailureFormCount > 0 ? `, 代码获取失败: ${codeFailureFormCount}` : '';
-        const summary = `${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${codeFailureSummary}`;
+        const summary = `【${config.appName}】${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${codeFailureSummary}`;
 
         // 用户在差异预览里点过“放弃确认”:差异文件全部保留本地版本,需要明确引导重新同步并统一处理
         const conflictSkipCount = conflictSession.skippedBySession;
@@ -998,7 +998,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        vscode.window.showErrorMessage(`同步失败: ${errorMessage}`);
+        vscode.window.showErrorMessage(`【${config.appName}】同步失败: ${errorMessage}`);
         throw error;
       }
     }
