@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 import { handleBuildProject } from './commands/buildProject';
 import { handleSyncProject } from './commands/syncProject';
+import { handleSyncAllApps } from './commands/syncAllApps';
 import { handleSyncAutomation } from './commands/syncAutomation';
 import { handleSyncBusinessRule } from './commands/syncBusinessRule';
 import { handleUpdateProjectToken } from './commands/updateProjectToken';
 import { handleQueryFormName } from './commands/queryFormName';
+import { fileService } from './services/fileService';
 import { registerH3yunFrontendApiProvider } from './providers/h3yunFrontendApiProvider';
 import { registerH3yunBackendApiProvider } from './providers/h3yunBackendApiProvider';
 
@@ -14,6 +16,7 @@ import { registerH3yunBackendApiProvider } from './providers/h3yunBackendApiProv
  */
 export function activate(context: vscode.ExtensionContext) {
   console.log('H3Yun CMax 插件已激活');
+  fileService.setExtensionVersion(context.extension.packageJSON.version);
   registerH3yunFrontendApiProvider(context);
   registerH3yunBackendApiProvider(context);
 
@@ -42,6 +45,21 @@ export function activate(context: vscode.ExtensionContext) {
         console.error('同步项目命令执行失败:', error);
         vscode.window.showErrorMessage(
           `同步项目失败: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  );
+
+  // 注册"从氚云批量同步"命令
+  const syncAllAppsCommand = vscode.commands.registerCommand(
+    'h3yun-cmax.syncAllApps',
+    async (uri?: vscode.Uri) => {
+      try {
+        await handleSyncAllApps(uri);
+      } catch (error) {
+        console.error('从氚云批量同步命令执行失败:', error);
+        vscode.window.showErrorMessage(
+          `从氚云批量同步失败: ${error instanceof Error ? error.message : String(error)}`
         );
       }
     }
@@ -128,6 +146,7 @@ export function activate(context: vscode.ExtensionContext) {
   // 将命令订阅添加到上下文
   context.subscriptions.push(buildProjectCommand);
   context.subscriptions.push(syncProjectCommand);
+  context.subscriptions.push(syncAllAppsCommand);
   context.subscriptions.push(syncFormDesignCommand);
   context.subscriptions.push(syncCodeCommand);
   context.subscriptions.push(syncAutomationCommand);

@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vscode from 'vscode';
 import { folderExists, createFolder, generateCodeSuffix, buildFolderName, sanitizeFolderName } from '../utils/folderUtils';
 import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, H3YunApiVersion } from '../types';
 
@@ -30,10 +31,34 @@ const GITIGNORE_ENTRIES = [
 
 const DEFAULT_H3YUN_API_VERSION: H3YunApiVersion = 'new';
 
+let installedCmaxVersion: string | undefined;
+
+/**
+ * 获取当前安装的 CMax 插件版本号
+ * @returns 扩展版本号,获取失败时返回 undefined
+ */
+function getInstalledCmaxVersion(): string | undefined {
+  if (installedCmaxVersion) {
+    return installedCmaxVersion;
+  }
+  const extension =
+    vscode.extensions.getExtension('ChuckFu.h3yun-cmax') ??
+    vscode.extensions.all.find((item) => item.packageJSON?.name === 'h3yun-cmax');
+  return extension?.packageJSON?.version;
+}
+
 /**
  * 文件管理服务类
  */
 export class FileService {
+  /**
+   * 注入当前扩展版本号,供同步时写入 cmax.json。
+   * 由扩展 activate 阶段传入 context.extension.packageJSON.version。
+   */
+  setExtensionVersion(version: string | undefined): void {
+    installedCmaxVersion = version;
+  }
+
   /**
    * 保存文本文件
    * @param filePath 文件完整路径
@@ -289,14 +314,17 @@ export class FileService {
     h3yunApiVersion: H3YunApiVersion = DEFAULT_H3YUN_API_VERSION,
     systemUserId?: string
   ): void {
+    const workspaceConfig = this.readWorkspaceConfig(codeFolderPath);
+    // 每次写入都用当前安装的插件版本覆盖；极端情况下取不到版本时沿用原值。
+    const cmaxVersion = getInstalledCmaxVersion() ?? workspaceConfig.apps[appSuffixKey]?.cmaxVersion;
     const config: CmaxConfig = {
       appCode,
       appName,
       lastSyncTime: new Date().toISOString(),
+      ...(cmaxVersion ? { cmaxVersion } : {}),
       forms,
     };
 
-    const workspaceConfig = this.readWorkspaceConfig(codeFolderPath);
     workspaceConfig.engineCode = engineCode;
     workspaceConfig.h3yunApiVersion = h3yunApiVersion;
     if (systemUserId) {
@@ -386,6 +414,26 @@ export class FileService {
       Object.entries(config.apps || {}).map(([appSuffix, appConfig]) => {
         const normalizedConfig = { ...(appConfig as CmaxConfig & { appSuffix?: string }) };
         delete normalizedConfig.appSuffix;
+        // 兼容旧配置:groupPath 曾为数组,现改为单个分组名称字符串。
+        normalizedConfig.forms = Object.fromEntries(
+          Object.entries(normalizedConfig.forms || {}).map(([formSuffix, entry]) => {
+            if (!entry || typeof entry !== 'object') {
+              return [formSuffix, entry as CmaxFormEntry];
+            }
+            const { groupPath, ...rest } =
+              entry as CmaxFormEntry & { groupPath?: string | string[] };
+            const normalizedGroupPath = Array.isArray(groupPath)
+              ? groupPath.filter(Boolean).join(' / ')
+              : groupPath;
+            return [
+              formSuffix,
+              {
+                ...rest,
+                ...(normalizedGroupPath ? { groupPath: normalizedGroupPath } : {})
+              }
+            ];
+          })
+        );
         return [appSuffix, normalizedConfig];
       })
     );
@@ -454,9 +502,24 @@ export class FileService {
   updateLastSyncTime(codeFolderPath: string, appSuffix: string): void {
     try {
       const config = this.readCmaxConfig(codeFolderPath, appSuffix);
-      config.lastSyncTime = new Date().toISOString();
+      // 每次同步都用当前安装的插件版本覆盖；极端情况下取不到版本时保留原值。
+      const cmaxVersion = getInstalledCmaxVersion() ?? config.cmaxVersion;
+      // 重建对象,确保 cmaxVersion 紧跟在 lastSyncTime 之后写入。
+      const updatedConfig: CmaxConfig = {
+        appCode: config.appCode,
+        appName: config.appName,
+        lastSyncTime: new Date().toISOString(),
+        ...(cmaxVersion ? { cmaxVersion } : {}),
+        forms: config.forms
+      };
+      // 保留 CmaxConfig 之外的扩展字段,避免同步时静默丢失手工补充或未来版本写入的配置。
+      for (const [key, value] of Object.entries(config)) {
+        if (!(key in updatedConfig)) {
+          (updatedConfig as unknown as Record<string, unknown>)[key] = value;
+        }
+      }
       const workspaceConfig = this.readWorkspaceConfig(codeFolderPath);
-      workspaceConfig.apps[appSuffix] = config;
+      workspaceConfig.apps[appSuffix] = updatedConfig;
       this.saveWorkspaceConfig(codeFolderPath, workspaceConfig);
     } catch (error) {
       console.warn('更新同步时间失败:', error);

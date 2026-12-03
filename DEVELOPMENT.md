@@ -10,6 +10,7 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 
 - `h3yun-cmax.buildProject`：从氚云构建本地项目。
 - `h3yun-cmax.syncProject`：从氚云同步已有本地项目，同步表单设计、代码与自动化。
+- `h3yun-cmax.syncAllApps`：打开批量同步 Webview，勾选多个应用后逐个执行完整同步。
 - `h3yun-cmax.syncFormDesign`：分项同步，仅同步表单设计（`fields.md`）。
 - `h3yun-cmax.syncCode`：分项同步，仅同步表单与列表的前后端代码。
 - `h3yun-cmax.syncAutomation`：分项同步，仅同步自动化配置（`automation.md`）。
@@ -17,7 +18,7 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 - `h3yun-cmax.updateProjectToken`：更新“氚云代码”目录共用的 Token。
 - `h3yun-cmax.queryFormName`：根据表单或子表编码查询所属表单名称。
 
-其中 `h3yun-cmax.syncFormDesign`、`h3yun-cmax.syncCode`、`h3yun-cmax.syncAutomation`、`h3yun-cmax.syncBusinessRule` 四项通过 `contributes.submenus` 组合为“从氚云分项同步”子菜单，在资源管理器选中文件夹时可用（右键菜单与命令面板均会显示）。
+其中 `h3yun-cmax.syncFormDesign`、`h3yun-cmax.syncCode`、`h3yun-cmax.syncAutomation`、`h3yun-cmax.syncBusinessRule` 四项通过 `contributes.submenus` 组合为“从氚云分项同步”子菜单，在资源管理器选中文件夹时可用（右键菜单与命令面板均会显示）。`h3yun-cmax.syncAllApps` 在右键菜单和命令面板中均可用，右键菜单显示为“从氚云批量同步”。
 
 运行入口由 `package.json` 指向编译后的 `dist/extension.js`。源码位于 `src/`，通过 Webpack 打包到 `dist/`。
 
@@ -53,6 +54,7 @@ h3yun-cmax/
 
 - 注册 `从氚云构建项目` 命令。
 - 注册 `从氚云同步` 命令。
+- 注册 `从氚云批量同步` 命令,打开批量同步 Webview。
 - 注册 `从氚云分项同步` 子菜单下的 `同步表单设计`、`同步代码`、`同步自动化`、`同步业务规则` 命令,分别以 `formDesign`、`code`、`automation`、`businessRule` 范围调用同一个同步处理器。
 - 将命令订阅加入 VSCode 扩展上下文。
 - 捕获命令执行异常并通过 VSCode 消息提示用户。
@@ -70,7 +72,7 @@ h3yun-cmax/
 5. 获取应用下的表单列表。
 6. 为每个表单创建表单文件夹。表单后缀为 `f` 加表单编码 MD5 前 6 位,冲突时逐步增加 MD5 前缀长度。
 7. 拉取表单字段、表单前端、表单后端、列表前端、列表后端代码,并按应用获取自动化配置写入各表单的 `automation.md`。
-8. 更新“氚云代码”目录下统一的 `cmax.json`,写入根级共享的 `engineCode`、接口版本和 `systemUserId`,以及当前应用的应用编码和表单映射。表单映射按氚云应用菜单顺序写入,并记录表单所属分组 `groupPath`。
+8. 更新“氚云代码”目录下统一的 `cmax.json`,写入根级共享的 `engineCode`、接口版本和 `systemUserId`,以及当前应用的应用编码和表单映射。表单映射按氚云应用菜单顺序写入,并记录表单所属分组名称 `groupPath`。
 9. 保存统一的 `.h3token` 到“氚云代码”目录。
 10. 在“氚云代码”目录创建或更新 `.gitignore`，避免提交 Token 和常见 AI 工具缓存目录。
 11. 在“氚云代码”根目录保存节点获取失败报告 `failed-nodes(应用名称).md`。
@@ -87,7 +89,9 @@ h3yun-cmax/
 
 “从氚云同步”与“从氚云分项同步”下的四个子项共用同一个处理器：子项对应的命令入口 `syncFormDesign`、`syncCode`、`syncAutomation`、`syncBusinessRule` 只是分别以 `formDesign`、`code`、`automation`、`businessRule` 调用 `handleSyncProject`，命令注册见 `src/extension.ts`。
 
-`handleSyncProject(uri?, scope)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码与自动化）、`formDesign`（仅 `fields.md`）、`code`（仅 4 个前后端代码文件）、`automation`（仅 `automation.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。
+“从氚云批量同步”（`src/commands/syncAllApps.ts` + `src/ui/syncAllAppsForm.ts`）复用同一个 `handleSyncProject`，通过第三个参数传入 `codeFolderPath`、`appSuffix`、`isCancelled` 和进度回调：Webview 勾选应用后逐个串行调用，应用内部仍使用原有并发控制；Webview 关闭后 `isCancelled` 变为 `true`，同步在下一个 `throwIfCancelled()` 检查点抛出 `SyncCancelledError` 并停止后续应用。只有 Webview 关闭或取消 Token/引擎编码等批次共享前置条件才会中止整个批次；关闭冲突对话框等应用内取消只把当前应用标记为已取消并继续下一个应用。批量模式不显示右下角进度通知，进度和应用级提示通过回调写回 Webview；Token/引擎编码输入和冲突选择仍使用 VS Code 原生界面。
+
+`handleSyncProject(uri?, scope?, options?)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码与自动化）、`formDesign`（仅 `fields.md`）、`code`（仅 4 个前后端代码文件）、`automation`（仅 `automation.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。`options` 用于批量同步和外部取消，见上文“从氚云批量同步”说明。
 
 整体同步的自动化配置通过独立接口获取,直接覆盖各表单目录下的 `automation.md`,不参与代码文件冲突确认。业务规则仅老版本氚云支持,新版氚云已禁用,因此只存在于 `businessRule` 分项范围,`all` 范围不处理它。同步流程不再按应用单独弹出 Git commit 信息或自动提交,因为整个“氚云代码”目录由系统统一管理 Git；只有“从氚云构建”继续保留构建提交确认。
 
@@ -109,11 +113,11 @@ h3yun-cmax/
 
 核心流程：
 
-1. 从右键菜单传入的文件夹或当前编辑器推断应用目录。
+1. 从右键菜单传入的文件夹或当前编辑器推断应用目录；批量同步则直接从 `cmax.json` 中的应用后缀定位目录。
 2. 检查“氚云代码”目录下是否存在根 `cmax.json`,并从应用目录后缀定位当前应用配置。
 3. 读取根 `cmax.json` 中的共享配置和当前应用配置,并根据根级 `h3yunApiVersion` 选择氚云接口版本。
 4. 根级 `engineCode` 缺失时提示用户补充并写回根 `cmax.json`;Token 缺失或失效时提示用户重新输入。
-5. 拉取氚云最新应用名和表单列表（`automation`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其 `groupPath`。
+5. 拉取氚云最新应用名和表单列表（`automation`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。
 6. 同步应用文件夹名；处理结构的范围还会同步表单文件夹名。
 7. 整体同步先调用自动化接口确认远端自动化配置可用；自动化请求失败时在写入表单文件前终止本次同步，避免形成部分同步结果。分项 `automation` 仍在获取表单列表前单独调用该接口。`businessRule` 不获取表单列表，直接按本地已有表单目录逐批请求业务规则。
 8. 按 `scope` 获取远端表单设计或代码（`getFormCodes`），不请求范围外的接口；返回值按固定键顺序构造。
@@ -128,6 +132,18 @@ h3yun-cmax/
 同步命令需要特别注意本地修改保护，不能无提示覆盖用户本地编辑。
 
 ## 关键代码文件说明
+
+### `src/commands/syncAllApps.ts`
+
+“从氚云批量同步”命令入口。
+
+主要职责：
+
+- 从右键目录或当前工作区定位“氚云代码”目录。
+- 读取根 `cmax.json` 中的应用列表并交给 Webview。
+- 按用户勾选顺序串行调用 `handleSyncProject(undefined, 'all', options)`。
+- 把每个应用的进度、信息和警告通过回调写回 Webview。
+- Webview 关闭后通过 `isCancelled` 停止后续应用。
 
 ### `src/services/fileService.ts`
 
@@ -233,7 +249,7 @@ src/services/h3yunApi.ts
 
 - 设置和缓存全局 Token 与 `enginecode`,并在请求 Headers 中携带二者。
 - 获取应用信息。
-- 获取应用下的功能节点和表单列表,应用菜单只调用一次 `children` 接口,按节点间的 `parentCode` 关系识别分组节点并还原菜单树,再按接口返回顺序深度优先展开,得到与氚云应用菜单一致的表单顺序和分组路径。
+- 获取应用下的功能节点和表单列表,应用菜单只调用一次 `children` 接口,按节点间的 `parentCode` 关系识别分组节点并还原菜单树,再按接口返回顺序深度优先展开,得到与氚云应用菜单一致的表单顺序和分组名称。
 - 判断功能节点是否是表单。
 - 获取字段设计数据。
 - 获取表单自定义代码。
@@ -355,6 +371,19 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 - 调用氚云接口验证 `enginecode`、Token 和应用编码。
 - 将校验通过的输入返回给构建命令。
 
+### `src/ui/syncAllAppsForm.ts`
+
+批量同步应用选择与进度 Webview。
+
+主要职责：
+
+- 展示 `cmax.json` 中的应用名称和后缀,默认全部勾选。
+- 提供全选、取消全选和“同步勾选应用”按钮。
+- 显示每个应用的等待、同步中、完成、失败、已取消状态及当前步骤。
+- 显示总进度条和同步日志。
+- 面板关闭时把 `isCancelled` 置为 `true`,通知执行逻辑停止后续应用。
+- 样式复用 `buildProjectForm.ts`,保持 VSCode 主题变量一致。
+
 ### `src/ui/conflictDialog.ts`
 
 同步冲突批量处理弹窗，以及跨文件的冲突处理状态。
@@ -433,7 +462,7 @@ HTTP 请求工具。
 - `H3FormField`：表单字段信息。
 - `CmaxConfig`：根 `cmax.json` 中的应用配置结构。
 - `CmaxWorkspaceConfig`：根 `cmax.json` 的统一工作区配置结构。
-- `CmaxFormEntry`：表单配置条目,包含表单编码、名称和可选的分组路径 `groupPath`。
+- `CmaxFormEntry`：表单配置条目,包含表单编码、名称和可选的分组名称 `groupPath`。
 - `FileContentMap`：一个表单下各代码文件的内容映射。
 - `SyncScope`：同步范围,取值为 `all`、`formDesign`、`code`、`automation`、`businessRule`,用于分项同步时限定拉取与写入的文件。
 - `BusinessRule`、`FormBusinessRules`：业务规则的解析结果结构,字段含义见各类型注释。
@@ -505,12 +534,12 @@ HTTP 请求工具。
 - 应用目录后缀默认形如 `a1a2b3c`,由 `a` 加应用编码 MD5 的前 6 位组成。
 - 表单目录后缀默认形如 `f1a2b3c`,由 `f` 加表单编码 MD5 的前 6 位组成。
 - 发生冲突时依次使用 MD5 前 7 位、前 8 位等更长前缀,直到生成唯一后缀。
-- 根目录 `cmax.json` 按 `version`、`engineCode`、`h3yunApiVersion`、`systemUserId`、`apps` 顺序记录配置;其中 `apps` 的 key 即应用目录后缀,应用对象记录应用编码、应用名称、表单编码、表单名称和同步时间,不再重复保存 `appSuffix`。应用目录下不再保存独立的 `cmax.json`。
-- 表单条目可带 `groupPath` 数组,记录该表单在氚云应用菜单中的分组路径;没有该字段表示表单直接位于应用顶层。`forms` 中条目的书写顺序即氚云应用菜单顺序。
+- 根目录 `cmax.json` 按 `version`、`engineCode`、`h3yunApiVersion`、`systemUserId`、`apps` 顺序记录配置;其中 `apps` 的 key 即应用目录后缀,应用对象记录应用编码、应用名称、同步时间、CMax 插件版本号、表单编码和表单名称,不再重复保存 `appSuffix`。应用目录下不再保存独立的 `cmax.json`。
+- 表单条目可带 `groupPath` 字符串,记录该表单在氚云应用菜单中的分组名称;没有该字段表示表单直接位于应用顶层。`forms` 中条目的书写顺序即氚云应用菜单顺序。旧配置中的数组形式会在读取时自动转换为字符串,多级数组用 `" / "` 连接。
 - 本地目录只保留“应用 → 表单”两层,氚云分组不生成目录;根目录 `README.md` 负责呈现完整的三级结构。
 - `automation.md` 可由构建、整体同步或同步自动化生成,一个表单的多个自动化记录在同一个文件里,不按自动化数量拆分文件。
 - `business-rule.md` 只由“同步业务规则”生成,一个表单的全部业务规则记录在同一个文件里。业务规则仅老版本氚云支持,新版氚云已禁用,因此构建和整体同步不会生成该文件。
-- 根目录 `README.md` 由 `projectReadme.ts` 自动生成,构建或同步后重写;构建时随本次构建文件提交,同步时保留为待系统统一管理的文件变更。
+- 根目录 `README.md` 由 `projectReadme.ts` 自动生成,构建或同步后重写;构建时随本次构建文件提交,同步时保留为待系统统一管理的文件变更。“从氚云批量同步”会在每个应用同步完成后重写。
 - “氚云代码”目录下的 `.h3token` 保存本地 Token，不应提交到 Git。
 - “氚云代码”目录下的 `.gitignore` 由插件自动创建或更新。
 - `failed-nodes(应用名称).md` 记录本次构建或同步中无法读取的节点,并由根目录 `.gitignore` 中的 `failed-nodes*.md` 忽略。
@@ -638,6 +667,7 @@ npm run lint
 - 修改氚云接口版本差异时,优先在 `h3yunApiLegacy.ts` 或 `h3yunApiNew.ts` 中调整具体实现,通过 `h3yunApi.ts` 统一分发。
 - 修改本地项目结构时，需要同步调整 `CmaxConfig` 类型、`fileService.ts` 读写逻辑和同步流程。
 - 修改 `cmax.json` 结构或表单排序方式时,同步检查 `projectReadme.ts` 生成的项目结构说明是否需要调整。
+- 修改批量同步或耗时较长的同步流程时,确保新增的 `await` 前后仍有 `throwIfCancelled()` 检查点,避免关闭 Webview 后继续发起请求。
 - 新增需要忽略的本地文件或目录时，维护 `fileService.ts` 中的 `GITIGNORE_ENTRIES`。
 - 每次提交前建议至少运行 `npm run compile`。
 
@@ -648,3 +678,4 @@ npm run lint
 - 新增同步冲突策略：调整 `syncProject.ts` 的冲突处理流程，并扩展 `conflictDialog.ts` 或 `diffPreview.ts`。
 - 新增默认忽略项：调整 `fileService.ts` 中的 `GITIGNORE_ENTRIES`。
 - 新增命令：在 `package.json` 的 `contributes.commands` 中声明，并在 `src/extension.ts` 中注册。
+- 新增批量操作页面：参考 `src/commands/syncAllApps.ts` 与 `src/ui/syncAllAppsForm.ts` 的模式，通过回调把进度写入 Webview，并在页面关闭时取消后续任务。

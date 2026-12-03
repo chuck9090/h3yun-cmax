@@ -7,7 +7,7 @@ import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, SyncSco
 import { collectAllFieldLabels } from '../services/fieldLabelService';
 import { writeAutomationFiles } from '../services/automationSync';
 import { writeBusinessRuleFiles } from '../services/businessRuleSync';
-import { buildFolderName, CODE_FOLDER_NAME, listSubfolders } from '../utils/folderUtils';
+import { buildFolderName, CODE_FOLDER_NAME, folderExists, listSubfolders } from '../utils/folderUtils';
 import { mapWithConcurrency } from '../utils/promiseUtils';
 import { FORM_REQUEST_CONCURRENCY, BUSINESS_RULE_REQUEST_BATCH_SIZE } from '../constants/concurrency';
 import { hasFileConflict, generateDiffReport } from '../utils/diffUtils';
@@ -22,6 +22,40 @@ import {
   createConflictSession,
   FileConflict 
 } from '../ui/conflictDialog';
+
+/**
+ * 外部取消同步时抛出的异常,用于和真正的同步失败区分。
+ */
+export class SyncCancelledError extends Error {
+  /**
+   * @param message 错误信息
+   * @param stopBatch 是否应中止整个批量同步批次。
+   *   Token/引擎编码等批次共享前置条件取消时为 true;
+   *   关闭冲突对话框等单个应用内的取消为 false。
+   */
+  constructor(message = '同步已取消', public readonly stopBatch = false) {
+    super(message);
+    this.name = 'SyncCancelledError';
+  }
+}
+
+/**
+ * 同步执行选项。
+ * 批量同步时通过 codeFolderPath/appSuffix 直接指定应用,
+ * 并通过回调把进度和提示展示在 Webview 中,不再使用右下角通知。
+ */
+export interface SyncProjectRunOptions {
+  codeFolderPath?: string;
+  appSuffix?: string;
+  /** 应用内进度文案。提供后不再显示右下角通知进度。 */
+  onProgress?: (message: string) => void;
+  /** 外部取消信号,例如关闭批量同步 Webview。 */
+  isCancelled?: () => boolean;
+  /** 信息类提示。提供后不再弹右下角通知。 */
+  onInfo?: (message: string) => void;
+  /** 警告类提示。提供后不再弹右下角通知。 */
+  onWarning?: (message: string) => void;
+}
 
 async function promptForTokenWithProjectInfo(config: CmaxConfig, workspaceConfig: CmaxWorkspaceConfig, message: string): Promise<string | undefined> {
   const input = await showBuildProjectForm({
@@ -178,7 +212,8 @@ async function fetchBusinessRulesWithTokenRetry(
   engineCode: string,
   codeFolderPath: string,
   forms: FormRef[],
-  reportProgress: (message: string, increment?: number) => void
+  reportProgress: (message: string, increment?: number) => void,
+  isCancelled?: () => boolean
 ): Promise<BusinessRuleFetchResult> {
   const result = await fetchBusinessRules(forms, (done, total) => {
     reportProgress(`正在获取业务规则 ${done}/${total}...`);
@@ -189,13 +224,16 @@ async function fetchBusinessRulesWithTokenRetry(
     return result;
   }
 
+  if (isCancelled?.()) {
+    throw new SyncCancelledError('已取消同步', true);
+  }
   const newToken = await promptForTokenWithProjectInfo(
     config,
     workspaceConfig,
     'Token 已失效,请重新输入 h3_token 后继续同步业务规则'
   );
   if (!newToken) {
-    throw new Error('已取消同步');
+    throw new SyncCancelledError('已取消同步', true);
   }
 
   h3yunApi.setToken(newToken, engineCode);
@@ -229,7 +267,8 @@ async function fetchAutomationsWithTokenRetry(
   workspaceConfig: CmaxWorkspaceConfig,
   engineCode: string,
   codeFolderPath: string,
-  reportProgress: (message: string, increment?: number) => void
+  reportProgress: (message: string, increment?: number) => void,
+  isCancelled?: () => boolean
 ): Promise<AutomationFetchResult> {
   const labels = collectAllFieldLabels(codeFolderPath);
   const fetchAutomations = () => h3yunApi.getAutomations(config.appCode, labels);
@@ -242,13 +281,16 @@ async function fetchAutomationsWithTokenRetry(
       throw apiError;
     }
 
+    if (isCancelled?.()) {
+      throw new SyncCancelledError('已取消同步', true);
+    }
     const newToken = await promptForTokenWithProjectInfo(
       config,
       workspaceConfig,
       'Token 已失效,请重新输入 h3_token 后继续同步'
     );
     if (!newToken) {
-      throw new Error('已取消同步');
+      throw new SyncCancelledError('已取消同步', true);
     }
 
     h3yunApi.setToken(newToken, engineCode);
@@ -401,6 +443,19 @@ function getScopeLabel(scope: SyncScope): string {
 }
 
 /**
+ * 在“氚云代码”目录下按应用后缀查找实际存在的应用目录。
+ * 应用在氚云改名后本地目录名可能与 cmax.json 中的名称不一致,
+ * 因此批量同步必须按后缀定位,避免按名称拼路径时找错目录。
+ */
+function findAppFolderBySuffix(codeFolderPath: string, suffix: string): string | undefined {
+  const folderName = listSubfolders(codeFolderPath).find((name) => {
+    const suffixMatch = name.match(/\((a[0-9a-z]{5,32})\)$/);
+    return suffixMatch?.[1] === suffix;
+  });
+  return folderName ? path.join(codeFolderPath, folderName) : undefined;
+}
+
+/**
  * 在应用目录下按表单后缀查找实际存在的表单目录。
  * 同步代码时不重命名目录,目录名可能与 cmax.json 中的表单名称不一致,
  * 因此必须按后缀定位真实目录,避免按名称拼路径时写出重复目录。
@@ -415,42 +470,78 @@ function findFormFolderBySuffix(appFolderPath: string, suffix: string): string |
  * 同步项目命令处理器
  * @param uri 选中的文件夹 URI(从右键菜单传入)
  * @param scope 同步范围,默认同步表单设计、代码与自动化
+ * @param options 批量同步选项;提供 codeFolderPath 和 appSuffix 时直接同步指定应用
  */
-export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'all'): Promise<void> {
-  let appFolderPath: string;
+export async function handleSyncProject(
+  uri?: vscode.Uri,
+  scope: SyncScope = 'all',
+  options: SyncProjectRunOptions = {}
+): Promise<void> {
+  let appFolderPath = '';
   let codeFolderPath: string;
+  let appSuffix: string;
 
-  // 获取应用文件夹路径
-  if (uri) {
-    appFolderPath = uri.fsPath;
+  if (options.codeFolderPath && options.appSuffix) {
+    // 批量同步入口:直接按配置中的应用后缀定位,不依赖右键选中的目录。
+    codeFolderPath = options.codeFolderPath;
+    appSuffix = options.appSuffix;
   } else {
-    // 如果没有传入 URI,尝试从活动编辑器或工作区推断
-    const activeEditor = vscode.window.activeTextEditor;
-    if (activeEditor) {
-      appFolderPath = activeEditor.document.uri.fsPath;
+    // 获取应用文件夹路径
+    if (uri) {
+      appFolderPath = uri.fsPath;
     } else {
-      vscode.window.showErrorMessage('请右键点击应用文件夹执行同步操作');
+      // 如果没有传入 URI,尝试从活动编辑器或工作区推断
+      const activeEditor = vscode.window.activeTextEditor;
+      if (activeEditor) {
+        appFolderPath = activeEditor.document.uri.fsPath;
+      } else {
+        vscode.window.showErrorMessage('请右键点击应用文件夹执行同步操作');
+        return;
+      }
+    }
+
+    // 检查是否包含 cmax.json
+    if (path.basename(path.dirname(appFolderPath)) !== CODE_FOLDER_NAME) {
+      vscode.window.showErrorMessage('所选文件夹不是有效的氚云应用文件夹(不在氚云代码目录下)');
       return;
     }
+
+    codeFolderPath = path.dirname(appFolderPath);
+    const appSuffixMatch = path.basename(appFolderPath).match(/\((a[0-9a-z]{5,32})\)$/);
+    if (!appSuffixMatch) {
+      vscode.window.showErrorMessage('所选文件夹不是有效的氚云应用文件夹(缺少应用后缀)');
+      return;
+    }
+    appSuffix = appSuffixMatch[1];
   }
 
-  // 检查是否包含 cmax.json
-  if (path.basename(path.dirname(appFolderPath)) !== CODE_FOLDER_NAME) {
-    vscode.window.showErrorMessage('所选文件夹不是有效的氚云应用文件夹(不在氚云代码目录下)');
-    return;
-  }
-
-  codeFolderPath = path.dirname(appFolderPath);
-  const appSuffixMatch = path.basename(appFolderPath).match(/\((a[0-9a-z]{5,32})\)$/);
-  if (!appSuffixMatch) {
-    vscode.window.showErrorMessage('所选文件夹不是有效的氚云应用文件夹(缺少应用后缀)');
-    return;
-  }
-  const appSuffix = appSuffixMatch[1];
   if (!fileService.hasCmaxConfig(codeFolderPath)) {
+    if (options.codeFolderPath) {
+      throw new Error('氚云代码目录缺少 cmax.json');
+    }
     vscode.window.showErrorMessage('所选氚云代码目录缺少 cmax.json');
     return;
   }
+
+  const reportInfo = (message: string): void => {
+    if (options.onInfo) {
+      options.onInfo(message);
+    } else {
+      void vscode.window.showInformationMessage(message);
+    }
+  };
+  const reportWarning = (message: string): void => {
+    if (options.onWarning) {
+      options.onWarning(message);
+    } else {
+      void vscode.window.showWarningMessage(message);
+    }
+  };
+  const throwIfCancelled = (): void => {
+    if (options.isCancelled?.()) {
+      throw new SyncCancelledError();
+    }
+  };
 
   // 读取配置
   let config: CmaxConfig;
@@ -459,8 +550,19 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
     workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
     config = fileService.readCmaxConfig(codeFolderPath, appSuffix);
   } catch (error) {
-    vscode.window.showErrorMessage(`读取配置文件失败: ${error instanceof Error ? error.message : String(error)}`);
+    const message = `读取配置文件失败: ${error instanceof Error ? error.message : String(error)}`;
+    if (options.codeFolderPath) {
+      throw new Error(message);
+    }
+    vscode.window.showErrorMessage(message);
     return;
+  }
+
+  if (!appFolderPath) {
+    appFolderPath = findAppFolderBySuffix(codeFolderPath, appSuffix) ?? '';
+  }
+  if (!appFolderPath || !folderExists(appFolderPath)) {
+    throw new Error(`应用目录不存在: ${config.appName}(${appSuffix}),请重新构建项目`);
   }
 
   fileService.ensureGitIgnore(codeFolderPath);
@@ -468,15 +570,20 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
   // 每次同步开始时清理上一次同步留下的失败报告,本次如有异常会重新生成。
   fileService.saveFailedNodesReport(codeFolderPath, config.appName, []);
 
+  throwIfCancelled();
   const engineCode = await ensureEngineCode(workspaceConfig, codeFolderPath);
   if (!engineCode) {
-    vscode.window.showInformationMessage('已取消同步');
+    reportInfo('已取消同步');
+    if (options.codeFolderPath) {
+      throw new SyncCancelledError('已取消同步', true);
+    }
     return;
   }
   let h3Token: string;
   try {
     h3Token = fileService.readToken(codeFolderPath);
   } catch (error) {
+    throwIfCancelled();
     await promptForUpdateGuide(
       '“氚云代码”目录下没有可用的 .h3token 文件，可能仍在使用旧版目录方案。请查看更新指南，并重新构建一次项目。'
     );
@@ -487,7 +594,10 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
     );
 
     if (!token) {
-      vscode.window.showInformationMessage('已取消同步');
+      reportInfo('已取消同步');
+      if (options.codeFolderPath) {
+        throw new SyncCancelledError('已取消同步', true);
+      }
       return;
     }
 
@@ -497,13 +607,14 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
   }
 
   // 设置认证信息
+  throwIfCancelled();
   h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
   h3yunApi.setToken(h3Token, engineCode);
 
   try {
     appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
   } catch (error) {
-    vscode.window.showWarningMessage(`获取或更新应用名称失败: ${error instanceof Error ? error.message : String(error)}`);
+    reportWarning(`获取或更新应用名称失败: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // 显示进度条。整体同步保持原有标题,分项同步在标题中标明范围。
@@ -522,14 +633,11 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
     ? `正在同步应用: ${config.appName}`
     : `正在同步${scopeLabel}: ${config.appName}`;
 
-  await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: progressTitle,
-      cancellable: false
-    },
-    async (progress) => {
+  const runSync = async (
+    progress: vscode.Progress<{ message?: string; increment?: number }>
+  ): Promise<void> => {
       try {
+        throwIfCancelled();
         progress.report({ message: '正在验证 Token 并获取最新数据...', increment: 5 });
 
         // 同步自动化只需要自动化配置本身，不需要表单列表与表单结构。
@@ -537,16 +645,19 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         // 表单多的应用会瞬间产生几十个并发请求，而写 automation.md 完全用不到这些数据。
         // 放在这里后，同步自动化对每个应用只发 1 次请求，并发压力最小。
         if (scope === 'automation') {
+          throwIfCancelled();
           progress.report({ message: '正在获取自动化配置...', increment: 20 });
           const result = await fetchAutomationsWithTokenRetry(
             config,
             workspaceConfig,
             engineCode,
             codeFolderPath,
-            (message, increment) => progress.report({ message, increment })
+            (message, increment) => progress.report({ message, increment }),
+            options.isCancelled
           );
 
           const { formAutomations } = result;
+          throwIfCancelled();
           progress.report({ message: '正在写入 automation.md...', increment: 50 });
 
            const automationSummary = writeAutomationFiles(appFolderPath, config.forms, formAutomations);
@@ -557,7 +668,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
              ? `, 跳过本地未同步的表单: ${automationSummary.skippedCount}`
              : '';
            const summary = `【${config.appName}】自动化同步完成! 表单: ${automationSummary.writtenCount}, 自动化: ${automationSummary.automationCount}, 无自动化表单: ${automationSummary.emptyCount}${skippedSummary}`;
-           vscode.window.showInformationMessage(summary);
+           reportInfo(summary);
           return;
         }
 
@@ -565,10 +676,11 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         // 不纳入“从氚云构建”和“从氚云同步”。与同步自动化一样放在 getForms 之前:
         // 写 business-rule.md 只需要 config.forms 中的表单编码,不需要表单列表与 LoadForm。
         if (scope === 'businessRule') {
+          throwIfCancelled();
           const targets = toLocalFormRefs(appFolderPath, config.forms);
           if (targets.length === 0) {
             fileService.updateLastSyncTime(codeFolderPath, appSuffix);
-            vscode.window.showInformationMessage(`【${config.appName}】该应用下没有已同步到本地的表单，无需同步业务规则。`);
+            reportInfo(`【${config.appName}】该应用下没有已同步到本地的表单，无需同步业务规则。`);
             return;
           }
 
@@ -579,9 +691,11 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
             engineCode,
             codeFolderPath,
             targets,
-            (message, increment) => progress.report({ message, increment })
+            (message, increment) => progress.report({ message, increment }),
+            options.isCancelled
           );
 
+          throwIfCancelled();
           progress.report({ message: '正在写入 business-rule.md...', increment: 60 });
           const summary = writeBusinessRuleFiles(appFolderPath, config.forms, result.rulesByFormCode);
 
@@ -598,16 +712,17 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
 
           if (result.failures.length > 0) {
             const failureNames = result.failures.map((failure) => failure.formName).join('、');
-            vscode.window.showWarningMessage(
+            reportWarning(
               `${message}\n\n以下表单的业务规则获取失败，本地 business-rule.md 保持原样: ${failureNames}`
             );
           } else {
-            vscode.window.showInformationMessage(message);
+            reportInfo(message);
           }
           return;
         }
 
         // Step 1: 获取最新的表单列表
+        throwIfCancelled();
         let forms;
         const knownFormCodes = new Set(
           Object.values(config.forms).map((form) => form.formCode)
@@ -619,11 +734,12 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
           
           // 检查是否是 Token 失效
           if (errorMsg.includes('401') || errorMsg.includes('认证') || errorMsg.includes('token') || errorMsg.includes('Token')) {
+            throwIfCancelled();
             // 提示用户重新输入 Token
             const newToken = await promptForTokenWithProjectInfo(config, workspaceConfig, 'Token 已失效,请重新输入 h3_token 后继续同步');
             
             if (!newToken) {
-              throw new Error('已取消同步');
+              throw new SyncCancelledError('已取消同步', true);
             }
 
             // 更新 Token 并重试
@@ -639,15 +755,18 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         }
 
         appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
+        throwIfCancelled();
         const loadFormFailures = h3yunApi.consumeLoadFormFailures();
 
         if (loadFormFailures.length > 0) {
           const failureNames = loadFormFailures.map((failure) => failure.name).join('、');
           fileService.saveFailedNodesReport(codeFolderPath, config.appName, loadFormFailures);
-          vscode.window.showWarningMessage(
-            `本次同步无法确认以下表单的最新结构: ${failureNames}\n请重试同步,本次不会删除任何表单文件夹。`,
-            { modal: true }
-          );
+          const loadFailureMessage = `本次同步无法确认以下表单的最新结构: ${failureNames}\n请重试同步,本次不会删除任何表单文件夹。`;
+          if (options.codeFolderPath) {
+            reportWarning(loadFailureMessage);
+          } else {
+            await vscode.window.showWarningMessage(loadFailureMessage, { modal: true });
+          }
           throw new Error('表单列表获取异常,已取消本次同步');
         }
 
@@ -662,12 +781,14 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
             workspaceConfig,
             engineCode,
             codeFolderPath,
-            (message, increment) => progress.report({ message, increment })
+            (message, increment) => progress.report({ message, increment }),
+            options.isCancelled
           );
         }
 
         if (forms.length === 0) {
-          vscode.window.showWarningMessage(`【${config.appName}】该应用下没有表单`);
+          throwIfCancelled();
+          reportWarning(`【${config.appName}】该应用下没有表单`);
 
           if (scope === 'all' && automationResult) {
             // 远端没有表单时先清理旧表单的自动化文件,随后按整体同步规则删除旧目录。
@@ -701,6 +822,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         }
 
         // Step 2: 预先检测所有冲突
+        throwIfCancelled();
         progress.report({ message: '正在检测文件差异...', increment: 10 });
 
         // 表单重命名属于结构变更,只有处理结构的范围才执行。
@@ -737,9 +859,13 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         const formCodesMap = new Map<string, Partial<FileContentMap>>();
         await mapWithConcurrency(targetForms, FORM_REQUEST_CONCURRENCY, async (form) => {
           try {
+            throwIfCancelled();
             const codes = await h3yunApi.getFormCodes(form.formCode, scope, form.formName);
             formCodesMap.set(form.formCode, codes);
           } catch (error) {
+            if (error instanceof SyncCancelledError) {
+              throw error;
+            }
             console.error(`获取表单 "${form.formName}" ${contentLabel}失败:`, error);
           }
         });
@@ -777,12 +903,12 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         // 如果有冲突,询问用户如何处理
         let batchResolution: BatchConflictResolution | null = null;
         if (conflictCount > 0) {
+          throwIfCancelled();
           batchResolution = await showBatchConflictDialog(conflictCount);
           
           if (batchResolution === null) {
-            // 用户取消
-            vscode.window.showInformationMessage('已取消同步');
-            return;
+            // 用户取消：单应用同步由 runSync 捕获并静默结束，批量模式跳过该应用。
+            throw new SyncCancelledError();
           }
         }
 
@@ -799,6 +925,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         let failCount = 0;
         let skippedCount = 0;
         for (let i = 0; i < totalForms; i++) {
+          throwIfCancelled();
           const form = forms[i];
 
           progress.report({
@@ -856,6 +983,7 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
               throw new Error('无法确定表单目录');
             }
 
+            throwIfCancelled();
             for (const [filename, remoteContent] of Object.entries(codes)) {
               if (remoteContent === undefined) continue;
 
@@ -885,11 +1013,14 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
             updatedFormsRecord[formSuffix] = {
               formCode: form.formCode,
               formName: form.formName,
-              ...(form.groupPath?.length ? { groupPath: form.groupPath } : {})
+              ...(form.groupPath ? { groupPath: form.groupPath } : {})
             };
 
             successCount++;
           } catch (error) {
+            if (error instanceof SyncCancelledError) {
+              throw error;
+            }
             console.error(`同步表单 "${form.formName}" 失败:`, error);
             if (createdFormFolderPath && !existingEntry) {
               fileService.deleteFolderIfExists(createdFormFolderPath);
@@ -899,12 +1030,15 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
               updatedFormsRecord[existingEntry.suffix] = existingEntry.entry;
             }
             failCount++;
-            vscode.window.showWarningMessage(
+            reportWarning(
               `表单 "${form.formName}" 同步失败: ${error instanceof Error ? error.message : String(error)}`
             );
           }
         }
 
+        // 删除旧表单目录前再确认一次,避免关闭 Webview 后继续执行破坏性清理。
+        // 删除开始后不再中断,确保随后的 cmax.json 写入与目录清理保持一致。
+        throwIfCancelled();
         let deletedFormCount = 0;
         if (handlesStructure && failCount === 0) {
           // 已知表单的 LoadForm 异常会提前终止同步,这里仅清理明确不在节点列表中的旧目录。
@@ -968,16 +1102,18 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
         // 用户在差异预览里点过“放弃确认”:差异文件全部保留本地版本,需要明确引导重新同步并统一处理
         const conflictSkipCount = conflictSession.skippedBySession;
         if (conflictSkipCount > 0) {
-          vscode.window.showWarningMessage(
-            `${summary}\n\n已放弃差异确认: 共 ${conflictSkipCount} 个有差异的文件保留了本地版本。\n`
-            + '如需统一处理,请重新执行一次同步,并在批量提示中选择“全部使用本地版本”或“全部使用远程版本”。',
-            { modal: true }
-          );
+          const skipMessage = `${summary}\n\n已放弃差异确认: 共 ${conflictSkipCount} 个有差异的文件保留了本地版本。\n`
+            + '如需统一处理,请重新执行一次同步,并在批量提示中选择“全部使用本地版本”或“全部使用远程版本”。';
+          if (options.codeFolderPath) {
+            reportWarning(skipMessage);
+          } else {
+            await vscode.window.showWarningMessage(skipMessage, { modal: true });
+          }
           return;
         }
 
         if (failCount === 0 && codeFailures.length === 0) {
-          vscode.window.showInformationMessage(summary);
+          reportInfo(summary);
         } else {
           const codeFailureGroups = new Map<string, { name: string; parts: Set<string> }>();
           codeFailures.forEach((failure) => {
@@ -994,15 +1130,43 @@ export async function handleSyncProject(uri?: vscode.Uri, scope: SyncScope = 'al
               .map((group) => `${group.name}（${Array.from(group.parts).join('、')}）`)
               .join('\n')}`
             : '';
-          vscode.window.showWarningMessage(`${summary}${codeFailureDetail}`);
+          reportWarning(`${summary}${codeFailureDetail}`);
         }
       } catch (error) {
+        if (error instanceof SyncCancelledError) {
+          if (!options.codeFolderPath) {
+            // 单应用同步中用户取消输入或关闭冲突对话框：静默结束。
+            reportInfo('已取消同步');
+            return;
+          }
+          throw error;
+        }
         const errorMessage = error instanceof Error ? error.message : String(error);
-        vscode.window.showErrorMessage(`【${config.appName}】同步失败: ${errorMessage}`);
+        if (!options.onWarning) {
+          vscode.window.showErrorMessage(`【${config.appName}】同步失败: ${errorMessage}`);
+        }
         throw error;
       }
-    }
-  );
+  };
+
+  if (options.onProgress) {
+    await runSync({
+      report: (value: { message?: string }) => {
+        if (value.message) {
+          options.onProgress?.(value.message);
+        }
+      }
+    });
+  } else {
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: progressTitle,
+        cancellable: false
+      },
+      runSync
+    );
+  }
 
   // 同步不再按应用单独提交 Git。整个“氚云代码”目录由系统统一管理 Git,
   // 因此保留本次文件变更,不弹出 commit 信息确认。

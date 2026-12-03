@@ -46,16 +46,15 @@ function renderAppStructure(
   const sectionIndex = new Map<string, number>();
 
   for (const [suffix, entry] of entries) {
-    const groupPath = entry.groupPath || [];
-    const key = groupPath.join('\u0000');
-    let index = sectionIndex.get(key);
+    const groupPath = entry.groupPath || '';
+    let index = sectionIndex.get(groupPath);
 
     if (index === undefined) {
       index = sections.length;
-      sectionIndex.set(key, index);
+      sectionIndex.set(groupPath, index);
       sections.push({
-        title: groupPath.length > 0
-          ? `分组：${groupPath.join(' / ')}`
+        title: groupPath
+          ? `分组：${groupPath}`
           : '顶层表单（未分组）',
         forms: []
       });
@@ -89,7 +88,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('# 氚云代码项目说明');
   lines.push('');
   lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表与前后端代码，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
-  lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写，请勿手工修改；同步自动化和同步业务规则不会重写本文件。');
+  lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写；“从氚云批量同步”会在每个应用同步完成后重写。请勿手工修改；同步自动化和同步业务规则不会重写本文件。');
   lines.push('');
 
   lines.push('## 一、目录结构');
@@ -138,11 +137,12 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('      "appCode": "应用编码",');
   lines.push('      "appName": "应用名称",');
   lines.push('      "lastSyncTime": "最后同步时间（ISO 格式）",');
+  lines.push('      "cmaxVersion": "同步时的 CMax 插件版本号",');
   lines.push('      "forms": {');
   lines.push('        "f1a2b3c": {');
   lines.push('          "formCode": "表单编码",');
   lines.push('          "formName": "表单名称",');
-  lines.push('          "groupPath": ["分组名称"]');
+  lines.push('          "groupPath": "分组名称"');
   lines.push('        }');
   lines.push('      }');
   lines.push('    }');
@@ -155,8 +155,9 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('- `h3yunApiVersion`：氚云接口版本，`new` 为新版接口，`legacy` 为老版接口。');
   lines.push('- `systemUserId`：System 用户的 ObjectId，供 MCP 等工具执行 SQL 查询时使用。');
   lines.push('- `apps`：以应用目录后缀（如 `a1a2b3c`）为 key 的应用配置映射。');
+  lines.push('- `cmaxVersion`：执行构建或同步时写入的 CMax 插件版本号。');
   lines.push('- `forms`：以表单目录后缀（如 `f1a2b3c`）为 key 的表单配置映射；对象的书写顺序即氚云应用菜单中的表单顺序。');
-  lines.push('- `groupPath`：表单在应用菜单中的分组路径；没有该字段表示表单直接位于应用顶层。');
+  lines.push('- `groupPath`：表单在应用菜单中的分组名称；没有该字段表示表单直接位于应用顶层。');
   lines.push('');
   lines.push('`cmax.json` 不包含 Token，可以提交到 Git，供团队共享项目结构。修改目录或表单结构后，插件会在下次同步时自动更新。');
   lines.push('');
@@ -185,6 +186,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('## 四、如何更新本目录');
   lines.push('');
   lines.push('- 更新单个应用：在资源管理器中右键点击应用目录，选择“从氚云同步”。');
+  lines.push('- 批量更新多个应用：右键点击“氚云代码”目录（或任意文件夹），选择“从氚云批量同步”，勾选后逐个同步。');
   lines.push('- 只更新部分内容：右键点击应用目录，选择“从氚云分项同步”，可分别同步“表单设计”“代码”“自动化”“业务规则”。');
   lines.push('- 新增应用：按 `Ctrl+Shift+P` 打开命令面板，执行“从氚云构建项目”。');
   lines.push('- Token 失效：按提示重新输入 Token，或右键点击“氚云代码”目录，选择“更新氚云 Token”。');

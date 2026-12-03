@@ -16,7 +16,7 @@ export interface H3Form {
   formCode: string;       // 表单编码
   formName: string;       // 表单名称
   description?: string;   // 表单描述
-  groupPath?: string[];   // 表单在应用中的分组路径,为空表示直接位于应用顶层
+  groupPath?: string;     // 表单在应用中的分组名称,为空表示直接位于应用顶层
 }
 
 /**
@@ -38,6 +38,7 @@ export interface CmaxConfig {
   appName: string;                      // 应用名称
   forms: Record<string, CmaxFormEntry>; // 表单配置, key 为编码后缀 (f+MD5前缀)
   lastSyncTime?: string;                // 最后同步时间
+  cmaxVersion?: string;                 // 同步时的 CMax 插件版本号
 }
 
 /**
@@ -57,7 +58,7 @@ export interface CmaxWorkspaceConfig {
 export interface CmaxFormEntry {
   formCode: string;      // 表单编码
   formName: string;      // 表单名称
-  groupPath?: string[];  // 表单在应用中的分组路径,为空表示直接位于应用顶层
+  groupPath?: string;    // 表单在应用中的分组名称,为空表示直接位于应用顶层
 }
 
 /**

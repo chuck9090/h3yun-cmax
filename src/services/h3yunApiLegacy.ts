@@ -266,7 +266,7 @@ export class H3YunLegacyApiService {
             formCode: node.code,
             formName: node.displayName,
             description: node.summary || undefined,
-            ...(groupPath.length > 0 ? { groupPath: [...groupPath] } : {})
+            ...(groupPath ? { groupPath } : {})
           } as H3Form;
         }
       );
@@ -278,7 +278,7 @@ export class H3YunLegacyApiService {
   }
 
   /**
-   * 从应用节点列表中区分分组节点和表单节点,并解析表单的分组路径。
+   * 从应用节点列表中区分分组节点和表单节点,并解析表单的分组名称。
    * 氚云应用菜单只有一个层级的分组,分组编码会作为其下表单的 parentCode 出现,
    * 因此“被其他节点作为 parentCode 引用”的节点即分组节点,不依赖 NodeType。
    * 先按 parentCode 还原菜单树,再按接口返回的节点顺序深度优先展开,
@@ -289,7 +289,7 @@ export class H3YunLegacyApiService {
   private resolveFormNodes(
     appCode: string,
     nodes: H3FunctionNode[]
-  ): Array<{ node: H3FunctionNode; groupPath: string[] }> {
+  ): Array<{ node: H3FunctionNode; groupPath?: string }> {
     const nodeByCode = new Map(
       nodes.filter((node) => !!node.code).map((node) => [node.code, node])
     );
@@ -315,29 +315,29 @@ export class H3YunLegacyApiService {
       }
     }
 
-    const formNodes: Array<{ node: H3FunctionNode; groupPath: string[] }> = [];
+    const formNodes: Array<{ node: H3FunctionNode; groupPath?: string }> = [];
     const emittedCodes = new Set<string>();
 
-    const visit = (parentCode: string, groupPath: string[]): void => {
+    const visit = (parentCode: string, groupPath?: string): void => {
       for (const node of childNodesByParent.get(parentCode) || []) {
         if (emittedCodes.has(node.code)) continue;
         emittedCodes.add(node.code);
 
         if (groupCodes.has(node.code)) {
-          visit(node.code, [...groupPath, node.displayName]);
+          visit(node.code, node.displayName);
         } else {
           formNodes.push({ node, groupPath });
         }
       }
     };
 
-    visit(appCode, []);
+    visit(appCode);
 
     // 兜底:分组编码不在节点列表内导致未挂上树的节点,按返回顺序补到顶层。
     for (const node of nodes) {
       if (!node.code || emittedCodes.has(node.code) || groupCodes.has(node.code)) continue;
       emittedCodes.add(node.code);
-      formNodes.push({ node, groupPath: [] });
+      formNodes.push({ node });
     }
 
     return formNodes;

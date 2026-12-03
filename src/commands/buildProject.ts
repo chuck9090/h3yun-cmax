@@ -214,7 +214,7 @@ export async function handleBuildProject(): Promise<void> {
             formsRecord[formSuffix] = {
               formCode: form.formCode,
               formName: form.formName,
-              ...(form.groupPath?.length ? { groupPath: form.groupPath } : {})
+              ...(form.groupPath ? { groupPath: form.groupPath } : {})
             };
           } catch (error) {
             console.error(`处理表单 "${form.formName}" 失败:`, error);
