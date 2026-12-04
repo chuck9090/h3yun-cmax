@@ -132,11 +132,23 @@ export interface AutomationAction {
   dataSource?: string;                // 数据来源节点的说明,如“第 1 步「查找数据」的结果”
   updateMappings: AutomationFieldMapping[]; // 更新已有数据时的字段赋值
   insertMappings: AutomationFieldMapping[]; // 新增数据时的字段赋值
+  displayName?: string;               // 动作在设计器中显示的自定义名称
   details: Array<[string, string]>;   // 其余可读属性,如接收人、消息内容
   parentConditions: AutomationCondition[][]; // 主表筛选条件
   childConditions: AutomationCondition[][];  // 子表筛选条件
+  executionConditions: AutomationCondition[][]; // 动作自身的执行条件
+  triggerDataMode?: 'all' | 'conditional'; // 触发节点数据：全部数据/满足条件的数据
   hasAnyCondition: boolean;           // 是否存在任一筛选条件
   children: AutomationAction[];       // 子动作(子表动作)
+}
+
+/**
+ * 自动化参数（自定义触发）。
+ */
+export interface AutomationParameter {
+  name: string;         // 参数编码
+  displayName: string;  // 参数名称
+  typeLabel: string;    // 参数类型说明
 }
 
 /**
@@ -151,6 +163,9 @@ export interface Automation {
   triggerType: string;          // 触发类型名称,如“数据生效时”
   triggerDescription: string;   // 触发类型说明
   schedule?: string;            // 定时触发的周期说明,非定时触发时为空
+  parameters: AutomationParameter[]; // 自定义触发的自动化参数
+  developerMode: boolean;       // 是否开启开发者模式
+  automationCode?: string;      // 自定义触发的自动化编码
   conditionGroups: AutomationCondition[][]; // 条件组,组间“或”、组内“且”
   conditionText: string;        // 条件的可读文本,无条件时为空
   updatedFields: string[];      // 数据更新时触发的限定字段,为空表示不限定

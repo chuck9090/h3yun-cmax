@@ -3,6 +3,7 @@ import {
   AutomationAction,
   AutomationCondition,
   AutomationFieldMapping,
+  AutomationParameter,
   FormAutomations
 } from '../types';
 import { FieldLabelIndex } from '../services/fieldLabelService';
@@ -87,7 +88,8 @@ const OPERATORS: Record<string, string> = {
 const SOURCE_TYPES: Record<number, string> = {
   1: '字段',
   2: '公式计算',
-  3: '固定值'
+  3: '固定值',
+  4: '自定义业务对象字段'
 };
 
 /**
@@ -110,6 +112,45 @@ const SCHEDULE_FREQUENCIES: Record<number, string> = {
   3: '每月',
   4: '每年',
   5: '自定义'
+};
+
+/**
+ * 日期字段触发器的“重复周期”。
+ */
+const DATE_REPEAT_CYCLES: Record<number, string> = {
+  0: '仅触发一次',
+  1: '每天',
+  2: '每周',
+  3: '每月',
+  4: '每年'
+};
+
+/**
+ * 自定义重复周期的单位。
+ */
+const CUSTOM_FREQUENCY_UNITS: Record<number, string> = {
+  0: '天',
+  1: '周',
+  2: '月'
+};
+
+/**
+ * 自定义触发自动化参数的类型。
+ * 对应设计器“自动化参数”里的参数类型下拉项。
+ */
+const PARAMETER_CONTROL_TYPES: Record<number, string> = {
+  1: '文本',
+  2: '长文本',
+  3: '日期',
+  4: '数字',
+  8: '是/否',
+  11: '人员多选',
+  12: '人员单选',
+  13: '部门单选',
+  14: '部门多选',
+  15: '附件',
+  301: '关联表单',
+  302: '关联表单多选'
 };
 
 /**
@@ -311,7 +352,8 @@ function parseCondition(
 function parseFieldMappings(
   mappings: unknown[],
   targetSchemaCode: string,
-  fieldLabelMap: FieldLabelIndex
+  fieldLabelMap: FieldLabelIndex,
+  customBizLabels?: Map<string, string>
 ): AutomationFieldMapping[] {
   const result: AutomationFieldMapping[] = [];
 
@@ -339,9 +381,24 @@ function parseFieldMappings(
         source = resolvePlaceholders(sourceField, fieldLabelMap);
       } else if (sourceTypeCode === 1) {
         source = resolveReference(sourceField, fieldLabelMap);
+      } else if (sourceTypeCode === 4) {
+        const customKey = sourceField.split('.').pop() || sourceField;
+        source = customBizLabels?.get(sourceField)
+          || customBizLabels?.get(customKey)
+          || sourceField;
       } else {
         source = sourceField;
       }
+    }
+
+    // 关联字段的关联属性名属于用户配置，只对字段/业务对象字段类取值追加
+    const associationRaw = getField(
+      getRecord(getField(mapping, 'Extension')),
+      'AssociationPropertyName'
+    );
+    const associationProperty = typeof associationRaw === 'string' ? associationRaw : '';
+    if (associationProperty && source && (sourceTypeCode === 1 || sourceTypeCode === 4)) {
+      source = `${source}（关联属性：${associationProperty}）`;
     }
 
     result.push({
@@ -441,20 +498,33 @@ function buildScheduleText(schedule: Record<string, unknown> | null): string {
     return '';
   }
 
-    const freqCode = getNumber(value, 'Frequency');
+  const freqCode = getNumber(value, 'Frequency');
   const parts: string[] = [];
 
-  if (freqCode !== undefined) {
+  if (freqCode === 5) {
+    const customFrequency = getNumber(value, 'CustomFrequency');
+    const unitCode = getNumber(value, 'CustomFrequencyUnit');
+    const unitLabel = unitCode !== undefined
+      ? (CUSTOM_FREQUENCY_UNITS[unitCode] || `单位 ${unitCode}`)
+      : '';
+    if (customFrequency !== undefined && unitLabel) {
+      parts.push(`自定义（每 ${customFrequency} ${unitLabel}）`);
+    } else {
+      parts.push('自定义');
+    }
+  } else if (freqCode !== undefined) {
     parts.push(SCHEDULE_FREQUENCIES[freqCode] || `原始值 ${freqCode}`);
   }
 
   // 每周按星期、每月按日期、每年按“月-日”展开重复项
-  const repeat = getArray(value, 'Repeat').map((item) => String(item));
+  const repeat = getArray(value, 'Repeat')
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item));
   if (repeat.length > 0) {
     if (freqCode === 2) {
       parts.push(repeat.map((item) => WEEKDAY_LABELS[item] || item).join('、'));
     } else if (freqCode === 3) {
-      parts.push(repeat.map((item) => (item === '-1' ? '最后一天' : `${item} 日`)).join('、'));
+      parts.push(repeat.map((item) => (item === '-1' ? '每月最后一天' : `第 ${item} 天`)).join('、'));
     } else {
       parts.push(repeat.join('、'));
     }
@@ -470,12 +540,159 @@ function buildScheduleText(schedule: Record<string, unknown> | null): string {
     text += '（跳过法定节假日）';
   }
 
-  const endTime = getString(value, 'TriggerEndTime');
+  const endTimeValue = getField(value, 'TriggerEndTime');
+  const endTimeRecord = getRecord(endTimeValue);
+  const endTime = endTimeRecord
+    ? getString(endTimeRecord, 'Value')
+    : (endTimeValue === null || endTimeValue === undefined ? '' : String(endTimeValue));
   if (endTime) {
     text += `，结束时间 ${endTime}`;
   }
 
   return text;
+}
+
+/**
+ * 构造自定义按钮触发的说明。
+ */
+function buildButtonTriggerText(button: Record<string, unknown> | null): string {
+  if (!button) {
+    return '';
+  }
+
+  const name = getString(button, 'TriggerButtonName') || getString(button, 'TriggerButton');
+  const from = getString(button, 'ButtonFrom');
+  const normalizedFrom = from.toLowerCase();
+  const fromLabel = normalizedFrom === 'list' ? '列表' : (normalizedFrom === 'form' ? '表单' : '');
+
+  if (!name) {
+    // 没有按钮名称时可能是代码调用，回退到通用触发说明
+    return '';
+  }
+
+  return fromLabel ? `按钮「${name}」（${fromLabel}）` : `按钮「${name}」`;
+}
+
+/**
+ * 构造日期字段触发的说明。
+ */
+function buildDateFieldTriggerText(
+  dateField: Record<string, unknown> | null,
+  fieldLabelMap: FieldLabelIndex,
+  schemaCode: string
+): string {
+  if (!dateField) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  const propertyName = getString(dateField, 'PropertyName');
+  if (propertyName) {
+    parts.push(`指定日期「${resolveFieldLabel(propertyName, fieldLabelMap, schemaCode)}」`);
+  }
+
+  const start = getRecord(getField(dateField, 'TriggerStartTime'));
+  if (start) {
+    const day = getNumber(start, 'Day') || 0;
+    const hour = getNumber(start, 'Hour') || 0;
+    const minute = getNumber(start, 'Minute') || 0;
+    const timeText = (hour !== 0 || minute !== 0)
+      ? `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+      : '';
+
+    let startText = '';
+    if (day < 0) {
+      startText = `按指定日期之前 ${Math.abs(day)} 天`;
+    } else if (day > 0) {
+      startText = `按指定日期之后 ${day} 天`;
+    } else {
+      startText = '按指定日期当天';
+    }
+    if (timeText) {
+      startText += ` ${timeText}`;
+    }
+    parts.push(`开始触发时间：${startText}`);
+  }
+
+  const endTimeValue = getField(dateField, 'TriggerEndTime');
+  const endTimeRecord = getRecord(endTimeValue);
+  const endValue = endTimeRecord
+    ? getString(endTimeRecord, 'Value')
+    : (typeof endTimeValue === 'string' ? endTimeValue : '');
+  if (endValue) {
+    parts.push(`结束时间 ${endValue}`);
+  }
+
+  const repeatCycle = getNumber(dateField, 'RepeatCycle');
+  if (repeatCycle !== undefined) {
+    parts.push(`重复周期：${DATE_REPEAT_CYCLES[repeatCycle] || `原始值 ${repeatCycle}`}`);
+  }
+
+  if (getBoolean(dateField, 'SkipHolidays') === true) {
+    parts.push('跳过法定节假日');
+  }
+
+  return parts.join('，');
+}
+
+/**
+ * 解析自定义触发的自动化参数。
+ * 参数定义存放在 TriggerModel.CustomBizObjectSchema.CustomPropertySchemas。
+ */
+function parseAutomationParameters(
+  model: Record<string, unknown>,
+  triggerCode: number
+): AutomationParameter[] {
+  if (triggerCode !== 401) {
+    return [];
+  }
+
+  const customSchema = getRecord(getField(model, 'CustomBizObjectSchema'));
+  const result: AutomationParameter[] = [];
+
+  for (const property of getArray(customSchema, 'CustomPropertySchemas')) {
+    const record = getRecord(property);
+    if (!record) continue;
+
+    const name = getString(record, 'Name');
+    if (!name) continue;
+
+    const controlType = getNumber(record, 'FormControlType');
+    const typeLabel = controlType !== undefined
+      ? (PARAMETER_CONTROL_TYPES[controlType] || `控件类型 ${controlType}`)
+      : '未设置';
+
+    result.push({
+      name,
+      displayName: getString(record, 'DisplayName'),
+      typeLabel
+    });
+  }
+
+  return result;
+}
+
+/**
+ * 构造触发事件的补充说明。
+ * 自定义按钮和日期字段触发在触发类型名称之外还有用户配置，需要一起输出。
+ */
+function buildTriggerDetail(
+  triggerCode: number,
+  condition: Record<string, unknown> | null,
+  fieldLabelMap: FieldLabelIndex,
+  schemaCode: string
+): string {
+  if (triggerCode === 401) {
+    return buildButtonTriggerText(getRecord(getField(condition, 'ButtonTrigger')));
+  }
+  if (triggerCode === 60) {
+    return buildDateFieldTriggerText(
+      getRecord(getField(condition, 'DateFieldTrigger')),
+      fieldLabelMap,
+      schemaCode
+    );
+  }
+  return '';
 }
 
 /**
@@ -490,7 +707,8 @@ function parseUpdatedFields(
   const result: string[] = [];
 
   for (const item of getArray(getRecord(getField(condition, 'UpdatedFiled')), 'Value')) {
-    const code = String(item);
+    if (item === null || item === undefined) continue;
+    const code = String(item).trim();
     if (!code) continue;
 
     const label = resolveFieldLabel(code, fieldLabelMap, schemaCode);
@@ -521,9 +739,24 @@ function parseUpdatedFields(
 function buildActionDetails(
   requestMapping: Record<string, unknown> | null,
   pluginCode: string,
-  fieldLabelMap: FieldLabelIndex
+  fieldLabelMap: FieldLabelIndex,
+  action: Record<string, unknown> | null,
+  targetChildSchemaCode?: string
 ): Array<[string, string]> {
   const details: Array<[string, string]> = [];
+  // 子表动作的数据范围：仅新增/仅更新/仅删除子表数据
+  if (targetChildSchemaCode) {
+    if (getBoolean(action, 'OnlyCreateChildren') === true) {
+      details.push(['仅新增子表数据', '是']);
+    }
+    if (getBoolean(action, 'OnlyUpdateChildren') === true) {
+      details.push(['仅更新子表数据', '是']);
+    }
+    if (getBoolean(action, 'OnlyRemoveChildren') === true) {
+      details.push(['仅删除子表数据', '是']);
+    }
+  }
+
   if (!requestMapping) {
     return details;
   }
@@ -554,7 +787,7 @@ function buildActionDetails(
   const canInsert = pluginCode === 'updatedata' && getBoolean(requestMapping, 'IsInsert') === true;
 
   if (canInsert) {
-    details.push(['无可更新数据时', '新增一条数据']);
+    details.push(['无可更新数据时新增', '是']);
     if (stateValue !== undefined) {
       details.push(['新增数据方式', INSERT_STATE_LABELS[stateValue] || `原始值 ${stateValue}`]);
     }
@@ -603,6 +836,43 @@ function buildActionDetails(
     }
   }
 
+  // 查找数据的关联条件
+  if (pluginCode === 'querydata') {
+    const joinTexts: string[] = [];
+    const sourceSchemaCode = getString(action, 'SchemaCode');
+    for (const configItem of getArray(requestMapping, 'TargetSchemaConfigs')) {
+      const config = getRecord(configItem);
+      if (!config) continue;
+
+      const targetCode = getString(config, 'TargetSchemaCode');
+      const targetName = targetCode
+        ? (fieldLabelMap.formNames.get(targetCode) || targetCode)
+        : '';
+      const joins = getArray(config, 'JoinOns')
+        .map((joinItem) => {
+          const join = getRecord(joinItem);
+          if (!join) return '';
+          const source = resolveFieldLabel(
+            getString(join, 'SourcePropertyName'),
+            fieldLabelMap,
+            sourceSchemaCode
+          );
+          const target = resolveFieldLabel(
+            getString(join, 'TargetPropertyName'),
+            fieldLabelMap,
+            targetCode
+          );
+          return source && target ? `${source} 等于 ${target}` : '';
+        })
+        .filter((item) => item.length > 0);
+
+      if (joins.length > 0) {
+        joinTexts.push(`${targetName ? `【${targetName}】` : ''}${joins.join(' 且 ')}`);
+      }
+    }
+    pushIfPresent('关联条件', joinTexts.join('；'));
+  }
+
   return details;
 }
 
@@ -623,7 +893,7 @@ function parseConditionGroups(
     const parsedGroup: AutomationCondition[] = [];
     for (const node of group) {
       const record = getRecord(node);
-      if (record) {
+      if (record && getString(record, 'PropertyName')) {
         parsedGroup.push(parseCondition(record, fieldLabelMap, schemaCode));
       }
     }
@@ -727,7 +997,8 @@ function parseAction(
   modelSchemaCode: string,
   formNameByCode: Map<string, string>,
   fieldLabelMap: FieldLabelIndex,
-  stepIndexMap: Map<string, { index: number; type: string }>
+  stepIndexMap: Map<string, { index: number; type: string }>,
+  customBizLabels: Map<string, string>
 ): AutomationAction | null {
   const action = getRecord(rawAction);
   if (!action) {
@@ -735,6 +1006,8 @@ function parseAction(
   }
 
   const pluginCode = getString(action, 'PluginCode');
+  const actionType = ACTION_TYPES[pluginCode] || pluginCode || '未知动作';
+  const displayName = getString(action, 'DisplayName');
   const requestMapping = getRecord(getField(action, 'RequestMapping'));
   const { formCode: targetSchemaCode, childSchemaCode: targetChildSchemaCode } =
     resolveActionTarget(pluginCode, requestMapping);
@@ -747,17 +1020,26 @@ function parseAction(
   const updateMappings = parseFieldMappings(
     getArray(requestMapping, 'UpdateFieldMappings'),
     targetChildSchemaCode || resolvedTargetCode,
-    fieldLabelMap
+    fieldLabelMap,
+    customBizLabels
   );
   const insertMappings = parseFieldMappings(
     getArray(requestMapping, 'InsertFieldMappings'),
     targetChildSchemaCode || resolvedTargetCode,
-    fieldLabelMap
+    fieldLabelMap,
+    customBizLabels
   );
 
   const children: AutomationAction[] = [];
   for (const child of getArray(action, 'ChildrenTriggerAction')) {
-    const parsedChild = parseAction(child, modelSchemaCode, formNameByCode, fieldLabelMap, stepIndexMap);
+    const parsedChild = parseAction(
+      child,
+      modelSchemaCode,
+      formNameByCode,
+      fieldLabelMap,
+      stepIndexMap,
+      customBizLabels
+    );
     if (parsedChild) {
       children.push(parsedChild);
     }
@@ -774,6 +1056,21 @@ function parseAction(
     fieldLabelMap,
     targetChildSchemaCode || resolvedTargetCode
   );
+
+  // 动作自身的执行条件,对应设计器中“找到符合筛选条件的数据”区域。
+  // 该条件存放在 Action.Condition,与目标表的 ParentCondition/ChildCondition 不同。
+  const executionConditions = parseConditionGroups(
+    getArray(action, 'Condition'),
+    fieldLabelMap,
+    modelSchemaCode
+  );
+
+  // 更新/删除动作的“触发节点数据”有两个选项：
+  // 选择“满足条件的数据”时 Action.Condition 有值，选择“全部数据”时为空。
+  const supportsTriggerDataMode = pluginCode === 'updatedata' || pluginCode === 'removedata';
+  const triggerDataMode = supportsTriggerDataMode
+    ? (executionConditions.length > 0 ? 'conditional' as const : 'all' as const)
+    : undefined;
 
   // 查找动作的筛选条件单独存放在 RequestMapping.Condition.Expression
   const queryConditions = parentConditions.length === 0
@@ -801,7 +1098,8 @@ function parseAction(
 
   return {
     pluginCode,
-    type: ACTION_TYPES[pluginCode] || pluginCode || '未知动作',
+    type: actionType,
+    displayName: displayName && displayName !== actionType ? displayName : undefined,
     summary: buildActionSummary(pluginCode, requestMapping),
     targetFormCode: isDataAction ? targetSchemaCode : undefined,
     targetFormName: isDataAction ? targetFormName : undefined,
@@ -812,10 +1110,20 @@ function parseAction(
       : undefined,
     updateMappings,
     insertMappings,
-    details: buildActionDetails(requestMapping, pluginCode, fieldLabelMap),
+    details: buildActionDetails(
+      requestMapping,
+      pluginCode,
+      fieldLabelMap,
+      action,
+      targetChildSchemaCode
+    ),
     parentConditions: effectiveParentConditions,
     childConditions,
-    hasAnyCondition: effectiveParentConditions.length > 0 || childConditions.length > 0,
+    executionConditions,
+    triggerDataMode,
+    hasAnyCondition: effectiveParentConditions.length > 0
+      || childConditions.length > 0
+      || executionConditions.length > 0,
     children
   };
 }
@@ -845,6 +1153,9 @@ function parseAutomation(
     schemaCode
   );
 
+  // 自定义按钮/日期字段触发在触发类型之外还有用户配置
+  const triggerDetail = buildTriggerDetail(triggerCode, condition, fieldLabelMap, schemaCode);
+
   // 条件可读文本:组间用“或”连接,组内用“且”连接
   const conditionText = buildConditionText(conditionGroups);
 
@@ -858,6 +1169,41 @@ function parseAutomation(
   // 索引需要递归覆盖子动作,否则子动作之间互相引用时会丢失“数据来源”；编号仍沿用顶层序号。
   const stepIndexMap = new Map<string, { index: number; type: string }>();
   const topActions = getArray(model, 'Action');
+
+  // 自定义业务对象字段（SourceType=4）需要从 CustomBizObjectSchema 中取显示名
+  const customBizLabels = new Map<string, string>();
+  const collectCustomBizLabels = (source: Record<string, unknown> | null): void => {
+    const customSchema = getRecord(getField(source, 'CustomBizObjectSchema'));
+    if (!customSchema) {
+      return;
+    }
+    const customSchemaCode = getString(customSchema, 'SchemaCode');
+    for (const property of getArray(customSchema, 'CustomPropertySchemas')) {
+      const record = getRecord(property);
+      const name = getString(record, 'Name');
+      const label = getString(record, 'DisplayName');
+      if (customSchemaCode && name && label) {
+        customBizLabels.set(`${customSchemaCode}.${name}`, label);
+        // 兼容只带参数编码、不带 SchemaCode 前缀的引用
+        if (!customBizLabels.has(name)) {
+          customBizLabels.set(name, label);
+        }
+      }
+    }
+  };
+  collectCustomBizLabels(model);
+
+  const collectActionCustomLabels = (rawAction: unknown): void => {
+    const action = getRecord(rawAction);
+    if (!action) {
+      return;
+    }
+    collectCustomBizLabels(action);
+    for (const child of getArray(action, 'ChildrenTriggerAction')) {
+      collectActionCustomLabels(child);
+    }
+  };
+  topActions.forEach(collectActionCustomLabels);
 
   const indexAction = (rawAction: unknown, label: string): void => {
     const action = getRecord(rawAction);
@@ -881,13 +1227,27 @@ function parseAutomation(
 
   const actions: AutomationAction[] = [];
   for (const rawAction of topActions) {
-    const parsedAction = parseAction(rawAction, schemaCode, formNameByCode, fieldLabelMap, stepIndexMap);
+    const parsedAction = parseAction(
+      rawAction,
+      schemaCode,
+      formNameByCode,
+      fieldLabelMap,
+      stepIndexMap,
+      customBizLabels
+    );
     if (parsedAction) {
       actions.push(parsedAction);
     }
   }
 
   const modifiedTimeValue = getField(model, 'ModifiedTime');
+
+  // 自定义触发的参数、开发者模式和自动化编码
+  const parameters = parseAutomationParameters(model, triggerCode);
+  const developerMode = triggerCode === 401 && getBoolean(model, 'IsDevMode') === true;
+  const automationCode = triggerCode === 401
+    ? (getString(model, 'Code') || undefined)
+    : undefined;
 
   // 启用状态兼容 true/1/"1" 等表示法；无法判断时按启用处理，避免把在用配置误标为停用
   const enabledValue = getBoolean(model, 'State');
@@ -899,8 +1259,11 @@ function parseAutomation(
     sortKey: sortKeyValue ?? 0,
     triggerCode,
     triggerType: trigger?.label || `未知触发(${triggerCode})`,
-    triggerDescription: trigger?.description || '',
+    triggerDescription: triggerDetail || trigger?.description || '',
     schedule: schedule || undefined,
+    parameters,
+    developerMode,
+    automationCode,
     conditionGroups,
     conditionText,
     updatedFields,

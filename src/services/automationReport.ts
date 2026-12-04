@@ -3,6 +3,12 @@ import { Automation, AutomationAction, AutomationCondition, FormAutomations } fr
 export const AUTOMATION_FILENAME = 'automation.md';
 
 /**
+ * 带“触发字段”配置的触发类型：
+ * 112 数据更新时、114 数据生效或更新时。
+ */
+const UPDATED_FIELD_TRIGGER_CODES = new Set([112, 114]);
+
+/**
  * 把单个条件渲染成页面上的句式，如“数据状态 等于 已生效”。
  */
 function formatCondition(item: AutomationCondition): string {
@@ -172,14 +178,24 @@ function renderAction(action: AutomationAction, index: string, depth: number): s
   if (targetLine) {
     propertyLines.push(targetLine);
   }
+  if (action.displayName) {
+    propertyLines.push(`- 动作名称：${escapeListItem(action.displayName)}`);
+  }
   if (action.dataSource) {
     propertyLines.push(`- 数据来源：${escapeListItem(action.dataSource)}`);
+  }
+  if (action.triggerDataMode) {
+    propertyLines.push(`- 触发节点数据：${action.triggerDataMode === 'conditional' ? '满足条件的数据' : '全部数据'}`);
   }
   for (const [label, value] of action.details) {
     propertyLines.push(`- ${label}：${escapeListItem(value)}`);
   }
   if (propertyLines.length > 0) {
     chunks.push(propertyLines);
+  }
+
+  if (action.executionConditions.length > 0) {
+    chunks.push(['执行条件：', '', ...renderConditionGroups(action.executionConditions)]);
   }
 
   if (action.parentConditions.length > 0) {
@@ -244,8 +260,32 @@ function renderAutomation(automation: Automation, index: number): string[] {
     lines.push(`- 重复周期：${automation.schedule}`);
   }
 
-  if (automation.updatedFields.length > 0) {
-    lines.push(`- 变更字段：${automation.updatedFields.join('、')}`);
+  if (automation.parameters && automation.parameters.length > 0) {
+    lines.push('- 自动化参数：');
+    for (const parameter of automation.parameters) {
+      const parameterName = parameter.displayName
+        ? `${escapeListItem(parameter.displayName)}（\`${parameter.name}\`）`
+        : `\`${parameter.name}\``;
+      lines.push(`  - ${parameterName}：${escapeListItem(parameter.typeLabel)}`);
+    }
+  }
+
+  if (automation.developerMode) {
+    lines.push('- 开发者模式：是');
+  }
+
+  if (automation.automationCode) {
+    lines.push(`- 自动化编码：${escapeListItem(automation.automationCode)}`);
+  }
+
+  // 触发字段只在“数据更新时”“数据生效或更新时”这类触发下有效；
+  // 页面有两个选项：指定字段（后面跟字段列表）和任意字段。
+  if (UPDATED_FIELD_TRIGGER_CODES.has(automation.triggerCode)) {
+    if (automation.updatedFields.length > 0) {
+      lines.push(`- 触发字段：指定字段（${automation.updatedFields.join('、')}）`);
+    } else {
+      lines.push('- 触发字段：任意字段');
+    }
   }
 
   lines.push(`- 条件：${renderTriggerCondition(automation.conditionGroups)}`);

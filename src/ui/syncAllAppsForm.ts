@@ -34,7 +34,7 @@ export interface SyncAllAppsRunContext {
   postStatus: (suffix: string, status: SyncAllAppsAppStatus, message?: string) => void;
   /** 更新单个应用的当前步骤文案。 */
   postProgress: (suffix: string, message: string) => void;
-  /** 向底部日志追加一条提示。 */
+  /** 向对应应用的日志区域追加一条提示。 */
   postLog: (suffix: string, level: 'info' | 'warning', message: string) => void;
 }
 
@@ -178,10 +178,6 @@ function escapeHtml(value: string): string {
  * 生成 Webview HTML。样式与 buildProjectForm.ts 保持一致。
  */
 function getWebviewContent(apps: SyncAllAppsApp[]): string {
-  const appNamesJson = JSON.stringify(
-    Object.fromEntries(apps.map((app) => [app.suffix, app.name]))
-  ).replace(/</g, '\\u003c');
-
   const appItems = apps
     .map((app) => `
                 <div class="app-item" data-suffix="${escapeHtml(app.suffix)}">
@@ -192,6 +188,7 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                         <span class="app-status" id="status-${escapeHtml(app.suffix)}">等待中</span>
                     </label>
                     <div class="app-detail" id="detail-${escapeHtml(app.suffix)}"></div>
+                    <div class="app-log" id="log-${escapeHtml(app.suffix)}"></div>
                 </div>`)
     .join('');
 
@@ -377,30 +374,27 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
             text-align: center;
         }
 
-        .log-panel {
+        .app-log {
             max-height: 140px;
             overflow-y: auto;
-            margin-top: 16px;
-            padding: 10px 12px;
-            border: 1px solid var(--vscode-panel-border, transparent);
-            border-radius: 8px;
-            background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+            margin: 4px 0 0 26px;
             font-size: 12px;
-            line-height: 1.6;
+            line-height: 1.5;
             color: var(--vscode-descriptionForeground);
         }
 
-        .log-panel:empty {
+        .app-log:empty {
             display: none;
         }
 
-        .log-entry.warning {
-            color: var(--vscode-editorWarning-foreground, #e2a03f);
-        }
-
-        .log-entry {
+        .app-log-entry {
+            margin-top: 2px;
             white-space: pre-wrap;
             word-break: break-word;
+        }
+
+        .app-log-entry.warning {
+            color: var(--vscode-editorWarning-foreground, #e2a03f);
         }
 
         .form-actions {
@@ -487,8 +481,6 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
             <div class="progress-text" id="progressText">等待开始同步</div>
         </div>
 
-        <div class="log-panel" id="logPanel"></div>
-
         <div class="form-actions">
             <button type="button" class="btn btn-secondary" id="closeBtn">关闭</button>
             <button type="button" class="btn btn-primary" id="startBtn">同步勾选应用</button>
@@ -498,16 +490,13 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
 
     <script>
         const vscode = acquireVsCodeApi();
-        const appNames = ${appNamesJson};
 
-        const appList = document.getElementById('appList');
         const selectAll = document.getElementById('selectAll');
         const selectionText = document.getElementById('selectionText');
         const startBtn = document.getElementById('startBtn');
         const closeBtn = document.getElementById('closeBtn');
         const progressFill = document.getElementById('progressFill');
         const progressText = document.getElementById('progressText');
-        const logPanel = document.getElementById('logPanel');
         const runningTip = document.getElementById('runningTip');
 
         const checkboxes = Array.from(document.querySelectorAll('.app-checkbox'));
@@ -554,18 +543,13 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                 }
             } else if (status === 'cancelled') {
                 if (detailElement) {
-                    detailElement.textContent = '已停止后续同步';
+                    detailElement.textContent = message || '已取消';
                 }
-            } else if (status === 'success') {
+            } else if (status === 'success' || status === 'partial' || status === 'failed') {
+                // 下方应用日志已经包含成功/部分完成/失败的详细结果，不再重复说明行
                 if (detailElement) {
-                    detailElement.textContent = '同步完成';
+                    detailElement.textContent = '';
                 }
-            } else if (status === 'partial') {
-                if (detailElement) {
-                    detailElement.textContent = '部分完成,请查看日志';
-                }
-            } else if (status === 'failed' && detailElement) {
-                detailElement.textContent = message || '同步失败';
             }
         }
 
@@ -573,6 +557,14 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
             const detailElement = document.getElementById('detail-' + suffix);
             if (detailElement) {
                 detailElement.textContent = message;
+            }
+        }
+
+        // 当前应用开始同步时，把它滚动到应用列表的可视区域内
+        function scrollToApp(suffix) {
+            const item = document.querySelector('.app-item[data-suffix="' + suffix + '"]');
+            if (item && typeof item.scrollIntoView === 'function') {
+                item.scrollIntoView({ block: 'nearest' });
             }
         }
 
@@ -584,13 +576,23 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                 : '等待开始同步';
         }
 
-        function appendLog(message, level, suffix) {
+        function appendAppLog(suffix, message, level) {
+            const container = document.getElementById('log-' + suffix);
+            if (!container) {
+                return;
+            }
             const entry = document.createElement('div');
-            entry.className = 'log-entry' + (level === 'warning' ? ' warning' : '');
-            const appName = suffix && appNames[suffix] ? appNames[suffix] : '';
-            entry.textContent = (appName ? '【' + appName + '】' : '') + message;
-            logPanel.appendChild(entry);
-            logPanel.scrollTop = logPanel.scrollHeight;
+            entry.className = 'app-log-entry' + (level === 'warning' ? ' warning' : '');
+            // 日志已经显示在对应应用下方，去掉消息自带的同名应用前缀
+            const item = document.querySelector('.app-item[data-suffix="' + suffix + '"]');
+            const appNameElement = item ? item.querySelector('.app-name') : null;
+            const appName = appNameElement ? (appNameElement.textContent || '') : '';
+            const appPrefix = appName ? '【' + appName + '】' : '';
+            entry.textContent = appPrefix && message.indexOf(appPrefix) === 0
+                ? message.slice(appPrefix.length)
+                : message;
+            container.appendChild(entry);
+            container.scrollTop = container.scrollHeight;
         }
 
         function setRunningUi(value) {
@@ -616,7 +618,6 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                     && !statusElement.classList.contains('failed')
                     && !statusElement.classList.contains('cancelled')) {
                     setStatus(suffix, 'cancelled', '未开始同步');
-                    completed++;
                 }
             });
             updateProgress();
@@ -646,14 +647,18 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
             total = suffixes.length;
             completed = 0;
             currentSuffixes = suffixes;
-            logPanel.innerHTML = '';
             progressFill.style.width = '0%';
             checkboxes.forEach((checkbox) => {
                 if (checkbox.checked) {
                     setStatus(checkbox.value, 'pending');
                     setDetail(checkbox.value, '');
+                    const logContainer = document.getElementById('log-' + checkbox.value);
+                    if (logContainer) {
+                        logContainer.innerHTML = '';
+                    }
                 }
             });
+            startBtn.style.display = '';
             setRunningUi(true);
             updateProgress();
             vscode.postMessage({ command: 'start', suffixes });
@@ -674,6 +679,9 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
 
                 case 'appStatus':
                     setStatus(message.suffix, message.status, message.message);
+                    if (message.status === 'running') {
+                        scrollToApp(message.suffix);
+                    }
                     if (message.status === 'success'
                         || message.status === 'partial'
                         || message.status === 'failed'
@@ -688,16 +696,25 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                     break;
 
                 case 'appLog':
-                    appendLog(message.message, message.level, message.suffix);
+                    appendAppLog(message.suffix, message.message, message.level);
                     break;
 
                 case 'error':
                     setRunningUi(false);
-                    appendLog(message.message, 'warning');
+                    startBtn.style.display = '';
+                    progressText.textContent = message.message;
                     break;
 
                 case 'syncFinished': {
                     setRunningUi(false);
+                    const normalCompletion = !message.cancelled && !message.error;
+                    startBtn.style.display = normalCompletion ? 'none' : '';
+                    if (normalCompletion) {
+                        checkboxes.forEach((checkbox) => {
+                            checkbox.disabled = true;
+                        });
+                        selectAll.disabled = true;
+                    }
                     finalizePendingApps();
                     const summaryParts = [];
                     if (message.cancelled) {
@@ -722,7 +739,6 @@ function getWebviewContent(apps: SyncAllAppsApp[]): string {
                     if (message.cancelled) {
                         progressFill.style.width = Math.round((completed / Math.max(total, 1)) * 100) + '%';
                     }
-                    appendLog(summary, message.failedCount || message.partialCount || message.error ? 'warning' : 'info');
                     break;
                 }
             }

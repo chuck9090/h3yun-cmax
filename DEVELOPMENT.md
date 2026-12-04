@@ -282,9 +282,9 @@ src/services/h3yunApi.ts
 
 - 一个表单生成一份 `automation.md`，该表单下的多个自动化都写在同一个文件里，避免表单目录下文件过多。
 - 文件头输出表单名称、编码、自动化数量；有自动化时再输出阅读约定。
-- 每个自动化输出名称、启用状态、触发事件与说明、重复周期（定时触发）、变更字段（更新触发）、触发条件。
-- 执行动作按设计器语义呈现：先给一句摘要（如“在【X】中查找符合条件的数据并更新”），再列具体配置。
-- 分开输出“主表筛选条件 / 子表筛选条件”和“更新时赋值 / 新增时赋值”，与设计器的两个独立区域对应。
+- 每个自动化输出名称、启用状态、触发事件与说明、重复周期（定时触发）、触发字段（指定字段/任意字段）、触发条件。
+- 执行动作按设计器语义呈现：先给一句摘要（如“在【X】中查找符合条件的数据并更新”），再列具体配置，包括触发节点数据（全部数据/满足条件的数据）。
+- 分开输出“执行条件 / 主表筛选条件 / 子表筛选条件”和“更新时赋值 / 新增时赋值”，与设计器的独立区域对应。
 - 标注动作间的“节点数据”引用，如“第 1 步「查找数据」的结果”，还原自动化的数据流。
 - 子表动作以 `1.1`、`1.2` 的编号挂在父动作下，体现父子关系。
 - 没有自动化的表单也会生成文件，内容只有“无”，避免残留旧内容。
@@ -379,8 +379,10 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 
 - 展示 `cmax.json` 中的应用名称和后缀,默认全部勾选。
 - 提供全选、取消全选和“同步勾选应用”按钮。
-- 显示每个应用的等待、同步中、完成、失败、已取消状态及当前步骤。
-- 显示总进度条和同步日志。
+- 显示每个应用的等待、同步中、完成、部分完成、失败、已取消状态及当前步骤。
+- 每个应用下方显示该应用自己的信息/警告日志，并自动滚动到当前同步的应用。
+- 显示总进度条和汇总结果。
+- 正常同步完成后隐藏“同步勾选应用”，只保留“关闭”；取消或异常结束时恢复按钮。
 - 面板关闭时把 `isCancelled` 置为 `true`,通知执行逻辑停止后续应用。
 - 样式复用 `buildProjectForm.ts`,保持 VSCode 主题变量一致。
 
@@ -576,16 +578,22 @@ ReturnData.Triggers[]           每个元素是一个表单
 - `ModifiedTime`：接口返回的是 .NET JSON 日期 `/Date(1794284420000)/`（JSON 文本里写作 `\/Date(...)\/`），毫秒为 UTC 时间戳。直接用 `String()` 输出会得到不可读的原始形式，必须经 `src/utils/dateUtils.ts` 的 `formatDateTime()` 转成 `yyyy-MM-dd HH:mm:ss` 本地时间再写入 Markdown。
 - `ExcuteType`：`111` 数据生效时、`112` 数据更新时、`113` 数据失效时、`114` 数据生效或更新时、`100` 定时触发、`401` 自定义触发、`60` 日期字段触发、`10` 数据发生变化时。
 - `Condition.Expression`：二维数组，外层是条件组、内层是条件，**组间为“或”、组内为“且”**。条件节点字段为 `PropertyName`、`Operator`、`ValueType`、`Value`。
-- `Condition.Schedule.Value`：定时触发配置，`Frequency`（0 仅一次、1 每天、2 每周、3 每月、4 每年、5 自定义）、`Repeat`（每周为星期 1-7，每月为日期、`-1` 表示最后一天）、`Time`、`TriggerEndTime`、`SkipHolidays`。
-- `Condition.UpdatedFiled.Value`：数据更新时触发的限定字段列表，元素可能是字段编码、子表编码或“子表编码.字段编码”。
+- `Condition.Schedule.Value`：定时触发配置，`Frequency`（0 仅一次、1 每天、2 每周、3 每月、4 每年、5 自定义）、`Repeat`（每周为星期 1-7，每月为日期、`-1` 表示每月最后一天，每年为 `月-日`）、`Time`、`TriggerEndTime`、`SkipHolidays`；自定义周期还包含 `CustomFrequency` 和 `CustomFrequencyUnit`（0 天、1 周、2 月）。
+- `Condition.UpdatedFiled.Value`：数据更新时触发的限定字段列表，元素可能是字段编码、子表编码或“子表编码.字段编码”。有值时对应页面的“指定字段”，为空时对应“任意字段”；仅 `112` 数据更新时、`114` 数据生效或更新时输出触发字段。
+- `Condition.ButtonTrigger`：自定义按钮触发配置，`TriggerButtonName` 是按钮名称，`ButtonFrom` 区分表单/列表来源。
+- `Condition.DateFieldTrigger`：日期字段触发配置，`PropertyName` 是“指定日期”字段；`TriggerStartTime.Day` 小于 0 表示“按指定日期之前”，大于 0 表示“按指定日期之后”，等于 0 表示“按指定日期当天”，`Hour`/`Minute` 是具体触发时间；`RepeatCycle` 是重复周期（0 仅触发一次、1 每天、2 每周、3 每月、4 每年）；`SkipHolidays` 表示是否跳过法定节假日。
+- `CustomBizObjectSchema.CustomPropertySchemas`：自定义触发的自动化参数，`Name` 是参数编码、`DisplayName` 是参数名称、`FormControlType` 决定参数类型（1 文本、2 长文本、3 日期、4 数字、8 是/否、11 人员多选、12 人员单选、13 部门单选、14 部门多选、15 附件、301 关联表单、302 关联表单多选）；`IsDevMode` 表示开发者模式；`Code` 是开发者模式下配置的自动化编码。
 - `Action[].PluginCode`：`insertdata` 新增数据、`updatedata` 更新数据、`removedata` 删除数据、`querydata` 查找数据、`notification` 发送消息通知、`robotnotification` 钉钉群消息、`sms`、`email` 等。
 - 目标表单的取法**按动作类型不同而不同**：
   - `querydata`：`RequestMapping.TargetSchemaConfigs[0].TargetSchemaCode`，其 `TargetChildSchemaCode` 与主表编码不同时表示针对子表。
   - 其余数据类动作：`RequestMapping.TargetSchemaValue`，形如 `[应用编码, 目标表单编码, 目标子表或主表编码]`。
   - **`Action.SchemaCode` 是动作所在（源）表单，不是目标表单**。用错会导致不同表单的相同字段编码张冠李戴。
-- 字段赋值：新增用 `InsertFieldMappings`、更新用 `UpdateFieldMappings`，两者对应设计器中两个独立页签，**不可合并**。元素为 `{ TargetField, ValueSetType, SourceType, SourceField }`，其中 `SourceType` 才是取值方式：`1` 字段、`2` 公式计算、`3` 固定值。
+- 字段赋值：新增用 `InsertFieldMappings`、更新用 `UpdateFieldMappings`，两者对应设计器中两个独立页签，**不可合并**。元素为 `{ TargetField, ValueSetType, SourceType, SourceField }`，其中 `SourceType` 才是取值方式：`1` 字段、`2` 公式计算、`3` 固定值、`4` 自定义业务对象字段。`Extension.AssociationPropertyName` 是关联字段的关联属性。
+- 动作自定义名称在 `Action.DisplayName`；子表动作范围在 `Action.OnlyCreateChildren`、`OnlyUpdateChildren`、`OnlyRemoveChildren`，仅在动作目标确实是子表时输出。
+- 查找动作的关联条件在 `RequestMapping.TargetSchemaConfigs[].JoinOns`，元素包含 `SourcePropertyName` 和 `TargetPropertyName`。
+- 以下字段属于内部/派生信息，当前不写入 `automation.md`：`Action.DataSetType`（由触发类型推导）、`Action.ResponseMapping`、`Action.ParentConditionV2`、各类 `SchemaCodeAlias`/`RelatedSchemaCodeAliases`、`PluginAction`、`TriggerTypeList`/`ExcuteTypeList`。
 - 字段引用格式：`表单编码@序号.字段编码`，子表引用会出现多级形式 `表单编码@1.子表编码@1.字段编码`，统一取最后两段（所属编码、字段编码）解析。
-- 动作筛选条件分三处：子表动作用 `RequestMapping.ChildCondition`，主表动作用 `RequestMapping.ParentCondition`，查找动作用 `RequestMapping.Condition.Expression`，结构与触发条件相同。
+- 动作筛选条件分四处：动作自身的执行条件用 `Action.Condition`，子表动作用 `RequestMapping.ChildCondition`，主表动作用 `RequestMapping.ParentCondition`，查找动作用 `RequestMapping.Condition.Expression`，结构与触发条件相同。`Action.Condition` 有值时页面的“触发节点数据”为“满足条件的数据”，为空时为“全部数据”。
 - **节点数据引用**：某动作的 `SourceId` 指向同一自动化中前面某个动作的 `ObjectId` 时，表示使用该动作的结果（设计器中的“可使用的查找数据的执行节点数据”）。这是自动化的数据流，必须还原，否则看不出数据从哪来。
 - `RequestMapping.State`：**新增数据方式**，`0` 暂存草稿、`1` 新增生效数据、`2` 发起流程。该值由用户在动作的齿轮菜单中显式选择，属于真实配置；但它只对“新增”分支有意义，因此只在新增数据动作、或更新动作开启了“无可更新数据时新增”时才需要输出。
 - `RequestMapping.IsInsert`：更新数据时“无可更新数据时新增”，开启后才有上面的新增分支。

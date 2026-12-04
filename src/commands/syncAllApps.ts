@@ -29,16 +29,21 @@ function releaseBatchLock(): void {
  * 优先使用选中资源所属的工作区,避免多根工作区中同步到其他项目;
  * 没有选中资源时(命令面板)才遍历全部工作区,存在多个候选时让用户选择。
  */
-async function resolveCodeFolderPath(uri?: vscode.Uri): Promise<string | undefined> {
+interface CodeFolderResolution {
+  codeFolderPath?: string;
+  cancelled?: boolean;
+}
+
+async function resolveCodeFolderPath(uri?: vscode.Uri): Promise<CodeFolderResolution> {
   const selectedPath = uri?.fsPath;
   if (selectedPath) {
     if (path.basename(selectedPath) === CODE_FOLDER_NAME && folderExists(selectedPath)) {
-      return selectedPath;
+      return { codeFolderPath: selectedPath };
     }
 
     const parentPath = path.dirname(selectedPath);
     if (path.basename(parentPath) === CODE_FOLDER_NAME && folderExists(parentPath)) {
-      return parentPath;
+      return { codeFolderPath: parentPath };
     }
   }
 
@@ -61,14 +66,14 @@ async function resolveCodeFolderPath(uri?: vscode.Uri): Promise<string | undefin
   }
 
   if (candidates.length <= 1) {
-    return candidates[0];
+    return { codeFolderPath: candidates[0] };
   }
 
   const picked = await vscode.window.showQuickPick(
     candidates.map((candidate) => ({ label: candidate })),
     { placeHolder: '当前存在多个“氚云代码”目录,请选择要同步的目录' }
   );
-  return picked?.label;
+  return picked?.label ? { codeFolderPath: picked.label } : { cancelled: true };
 }
 
 /**
@@ -86,9 +91,11 @@ async function runSelectedApps(
   let cancelledCount = 0;
   let cancelled = false;
 
-  for (const suffix of suffixes) {
+  for (let index = 0; index < suffixes.length; index++) {
+    const suffix = suffixes[index];
     if (context.isCancelled()) {
       cancelled = true;
+      cancelledCount += suffixes.length - index;
       break;
     }
 
@@ -118,19 +125,22 @@ async function runSelectedApps(
       }
     } catch (error) {
       if (context.isCancelled()) {
-        context.postStatus(suffix, 'cancelled');
+        context.postStatus(suffix, 'cancelled', '批次已停止');
         cancelled = true;
+        cancelledCount += suffixes.length - index;
         break;
       }
 
       if (error instanceof SyncCancelledError) {
-        context.postStatus(suffix, 'cancelled');
         // Token/引擎编码等批次共享前置条件取消时中止整批;
         // 关闭冲突对话框等应用内取消只跳过当前应用。
         if (error.stopBatch) {
+          context.postStatus(suffix, 'cancelled', '批次已停止');
           cancelled = true;
+          cancelledCount += suffixes.length - index;
           break;
         }
+        context.postStatus(suffix, 'cancelled', '已跳过当前应用');
         cancelledCount++;
         continue;
       }
@@ -150,7 +160,12 @@ async function runSelectedApps(
  * 读取 cmax.json 中的应用列表,在 Webview 中勾选后逐个执行完整同步。
  */
 export async function handleSyncAllApps(uri?: vscode.Uri): Promise<void> {
-  const codeFolderPath = await resolveCodeFolderPath(uri);
+  const resolution = await resolveCodeFolderPath(uri);
+  if (resolution.cancelled) {
+    return;
+  }
+
+  const codeFolderPath = resolution.codeFolderPath;
   if (!codeFolderPath) {
     vscode.window.showErrorMessage('请在“氚云代码”目录或其下的应用文件夹上执行同步,或先在当前工作区构建项目');
     return;
