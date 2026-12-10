@@ -577,7 +577,7 @@ ReturnData.Triggers[]           每个元素是一个表单
 
 - `ModifiedTime`：接口返回的是 .NET JSON 日期 `/Date(1794284420000)/`（JSON 文本里写作 `\/Date(...)\/`），毫秒为 UTC 时间戳。直接用 `String()` 输出会得到不可读的原始形式，必须经 `src/utils/dateUtils.ts` 的 `formatDateTime()` 转成 `yyyy-MM-dd HH:mm:ss` 本地时间再写入 Markdown。
 - `ExcuteType`：`111` 数据生效时、`112` 数据更新时、`113` 数据失效时、`114` 数据生效或更新时、`100` 定时触发、`401` 自定义触发、`60` 日期字段触发、`10` 数据发生变化时。
-- `Condition.Expression`：二维数组，外层是条件组、内层是条件，**组间为“或”、组内为“且”**。条件节点字段为 `PropertyName`、`Operator`、`ValueType`、`Value`。
+- `Condition.Expression`：二维数组，外层是条件组、内层是条件，**组间为 OR、组内为 AND**。条件节点字段为 `PropertyName`、`Operator`、`ValueType`、`Value`；渲染时 `ValueType=Fixed` 输出 `固定值：值`，`ValueType=PropertyName` 输出 `字段：字段名称（字段编码）`。
 - `Condition.Schedule.Value`：定时触发配置，`Frequency`（0 仅一次、1 每天、2 每周、3 每月、4 每年、5 自定义）、`Repeat`（每周为星期 1-7，每月为日期、`-1` 表示每月最后一天，每年为 `月-日`）、`Time`、`TriggerEndTime`、`SkipHolidays`；自定义周期还包含 `CustomFrequency` 和 `CustomFrequencyUnit`（0 天、1 周、2 月）。
 - `Condition.UpdatedFiled.Value`：数据更新时触发的限定字段列表，元素可能是字段编码、子表编码或“子表编码.字段编码”。有值时对应页面的“指定字段”，为空时对应“任意字段”；仅 `112` 数据更新时、`114` 数据生效或更新时输出触发字段。
 - `Condition.ButtonTrigger`：自定义按钮触发配置，`TriggerButtonName` 是按钮名称，`ButtonFrom` 区分表单/列表来源。

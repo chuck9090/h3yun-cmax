@@ -9,11 +9,27 @@ export const AUTOMATION_FILENAME = 'automation.md';
 const UPDATED_FIELD_TRIGGER_CODES = new Set([112, 114]);
 
 /**
- * 把单个条件渲染成页面上的句式，如“数据状态 等于 已生效”。
+ * 把条件的值按来源类型格式化：固定值加“固定值：”，字段引用加“字段：”。
+ */
+function formatConditionValue(item: AutomationCondition): string {
+  if (!item.value) {
+    return '';
+  }
+
+  const valueType = item.valueType.toLowerCase();
+  const prefix = valueType === 'fixed'
+    ? '固定值：'
+    : (valueType === 'propertyname' ? '字段：' : '');
+  return `${prefix}${item.value}`;
+}
+
+/**
+ * 把单个条件渲染成页面上的句式，如“数据状态 等于 固定值：已生效”。
  */
 function formatCondition(item: AutomationCondition): string {
-  return item.value
-    ? `${item.propertyLabel} ${item.operatorLabel} ${item.value}`
+  const valueText = formatConditionValue(item);
+  return valueText
+    ? `${item.propertyLabel} ${item.operatorLabel} ${valueText}`
     : `${item.propertyLabel} ${item.operatorLabel}`;
 }
 
@@ -32,7 +48,7 @@ function renderConditionGroups(groups: AutomationCondition[][]): string[] {
   }
 
   groups.forEach((group, groupIndex) => {
-    const text = group.map(formatCondition).join(' 且 ');
+    const text = group.map(formatCondition).join(' AND ');
     lines.push(`- 条件组 ${groupIndex + 1}：${text}`);
   });
 
@@ -50,10 +66,10 @@ function renderTriggerCondition(groups: AutomationCondition[][]): string {
   }
 
   if (groups.length === 1) {
-    return groups[0].map(formatCondition).join(' 且 ');
+    return groups[0].map(formatCondition).join(' AND\n      ');
   }
 
-  return `满足下列 ${groups.length} 组条件中的任意一组（组内条件需同时满足）`;
+  return `满足下列 ${groups.length} 组条件中的任意一组（组内条件用 AND，组间用 OR）`;
 }
 
 /**
@@ -96,7 +112,7 @@ function renderReadingGuide(): string[] {
     '阅读约定：',
     '',
     '- “触发”是启动时机；“条件”是触发后仍需满足的筛选条件。',
-    '- 多个条件组之间是“或”，同一组内的多个条件是“且”。',
+    '- 多个条件组之间是 OR，同一组内的多个条件是 AND。',
     '- 字段用“名称（编码）”表示，括号内为氚云控件编码，与 `fields.md` 一致。',
     '- 执行动作按配置顺序编号（第 1 步、第 2 步…）；动作下挂的子动作编号为 `1.1`、`1.2`，标题层级表示从属关系。',
     '- 字段名称取自本地 `fields.md`。如果显示的是纯编码（如 `F0000012`），说明本地字段表还没有该字段，先对本应用执行一次“同步表单设计”。',

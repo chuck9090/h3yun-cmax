@@ -105,6 +105,7 @@ export interface AutomationCondition {
   propertyLabel: string;  // 字段显示名称
   operator: string;       // 操作符原始值，如 Equal
   operatorLabel: string;  // 操作符中文说明
+  valueType: string;      // 值类型原始值，如 Fixed、PropertyName
   value: string;          // 比较值（已尽量翻译为可读文本）
 }
 

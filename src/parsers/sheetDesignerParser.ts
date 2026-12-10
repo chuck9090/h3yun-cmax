@@ -167,46 +167,62 @@ function stripTablePrefix(fieldKey: string, tableCode: string): string {
 }
 
 /**
- * 格式化关联表单控件的填充规则（MappingFill）。
- * Map 的结构为 { 当前表单字段: 关联表单字段 }，输出时按“关联字段 → 当前字段”展示；
- * 同一控件的多条规则用分号分隔，带条件的规则在映射前标注条件。
+ * 把关联表单的字段映射转成“关联字段→当前字段”的文本。
+ */
+function formatMappingEntries(map: UnknownRecord, tableCode: string): string[] {
+  const mappings: string[] = [];
+  Object.entries(map).forEach(([target, source]) => {
+    if (typeof source !== 'string' || source === '' || target === '') {
+      return;
+    }
+    mappings.push(`${source}→${stripTablePrefix(target, tableCode)}`);
+  });
+  return mappings;
+}
+
+/**
+ * 格式化关联表单控件的填充规则。
+ * 新数据优先读取 MappingFill，旧数据或未写入 MappingFill 时回退到 MappingControls。
  */
 function formatMappingFill(options: UnknownRecord, tableCode: string): string {
-  const parsed = parseJsonValue(options.MappingFill);
-  if (!Array.isArray(parsed)) {
-    return '';
-  }
-
   const rules: string[] = [];
-  parsed.forEach((item) => {
-    const rule = getRecord(item);
-    const map = rule ? getRecord(parseJsonValue(rule.Map)) : undefined;
-    if (!map) {
-      return;
-    }
 
-    const mappings: string[] = [];
-    Object.entries(map).forEach(([target, source]) => {
-      if (typeof source !== 'string' || source === '' || target === '') {
+  const parsed = parseJsonValue(options.MappingFill);
+  if (Array.isArray(parsed)) {
+    parsed.forEach((item) => {
+      const rule = getRecord(item);
+      const map = rule ? getRecord(parseJsonValue(rule.Map)) : undefined;
+      if (!map) {
         return;
       }
-      mappings.push(`${source}→${stripTablePrefix(target, tableCode)}`);
-    });
-    if (mappings.length === 0) {
-      return;
-    }
 
-    const condition = rule ? getRecord(parseJsonValue(rule.Condition)) : undefined;
-    const conditionText = condition
-      ? (
-        getString(condition, 'FormulaText') ||
-        getString(condition, 'Formula') ||
-        getString(condition, 'Expression') ||
-        getString(condition, 'RuleText')
-      )
-      : '';
-    rules.push(conditionText ? `[条件：${conditionText}] ${mappings.join('、')}` : mappings.join('、'));
-  });
+      const mappings = formatMappingEntries(map, tableCode);
+      if (mappings.length === 0) {
+        return;
+      }
+
+      const condition = rule ? getRecord(parseJsonValue(rule.Condition)) : undefined;
+      const conditionText = condition
+        ? (
+          getString(condition, 'FormulaText') ||
+          getString(condition, 'Formula') ||
+          getString(condition, 'Expression') ||
+          getString(condition, 'RuleText')
+        )
+        : '';
+      rules.push(conditionText ? `[条件：${conditionText}] ${mappings.join('、')}` : mappings.join('、'));
+    });
+  }
+
+  if (rules.length === 0) {
+    const controls = getRecord(parseJsonValue(options.MappingControls));
+    if (controls) {
+      const mappings = formatMappingEntries(controls, tableCode);
+      if (mappings.length > 0) {
+        rules.push(mappings.join('、'));
+      }
+    }
+  }
 
   return rules.join('；');
 }
@@ -295,7 +311,10 @@ function formatRollupValue(value: unknown, valueType: string, tableCode: string)
  * 格式化汇总条件（Expression）。
  * Expression 为二维数组：外层是 OR 组，内层是 AND 条件。
  */
-function formatRollupExpression(expression: unknown, tableCode: string): string {
+function formatRollupExpression(
+  expression: unknown,
+  tableCode: string
+): string {
   const parsed = parseJsonValue(expression);
   if (!Array.isArray(parsed)) {
     return '';
@@ -320,7 +339,10 @@ function formatRollupExpression(expression: unknown, tableCode: string): string 
       const operatorText = ROLLUP_OPERATORS[operator] || operator || '等于';
       const valueType = getString(condition, 'ValueType');
       if (valueType === 'PropertyName') {
-        conditions.push(`${propertyName} ${operatorText} 本表字段`);
+        const propertyValue = formatRollupValue(condition.Value, valueType, tableCode);
+        conditions.push(
+          `${propertyName} ${operatorText} 本表字段${propertyValue ? `-${propertyValue}` : ''}`
+        );
         return;
       }
 
@@ -347,7 +369,10 @@ function formatRollupExpression(expression: unknown, tableCode: string): string 
 /**
  * 格式化汇总控件的配置：数据来源字段和汇总条件。
  */
-function formatRollupSettings(rollupSettings: unknown, tableCode: string): string {
+function formatRollupSettings(
+  rollupSettings: unknown,
+  tableCode: string
+): string {
   const parsed = parseJsonValue(rollupSettings);
   if (!Array.isArray(parsed) || parsed.length === 0) {
     return '汇总配置未设置';
@@ -400,6 +425,44 @@ function getComputationDescription(controlKey: string, options: UnknownRecord): 
   return controlKey === 'FormFormula' ? `公式：${formula}` : `计算规则：${formula}`;
 }
 
+/**
+ * 格式化数据联动配置（DataLink），保留当前字段与来源字段的编码对应关系。
+ */
+function formatDataLink(options: UnknownRecord): string {
+  const conditions = parseJsonValue(options.DataLinkCondition);
+  const result = getString(options, 'DataLinkResult');
+  const sourceSchemaCode = getString(options, 'DataLinkSchemaCode');
+  const hasConditions = Array.isArray(conditions) && conditions.length > 0;
+  if (!result && !hasConditions) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  if (sourceSchemaCode) {
+    parts.push(`来源表单 ${sourceSchemaCode}`);
+  }
+
+  if (hasConditions) {
+    const mappings = (conditions as unknown[])
+      .map((item) => {
+        const condition = getRecord(item);
+        const currentField = condition ? getString(condition, 'CurField') : '';
+        const relationField = condition ? getString(condition, 'RelationField') : '';
+        return currentField && relationField ? `${currentField}→${relationField}` : '';
+      })
+      .filter((item) => item.length > 0);
+    if (mappings.length > 0) {
+      parts.push(`关联字段 ${mappings.join('、')}`);
+    }
+  }
+
+  if (result) {
+    parts.push(`结果字段 ${result}`);
+  }
+
+  return parts.length > 0 ? `数据联动：${parts.join('；')}` : '';
+}
+
 function getDatabaseDescription(
   key: string,
   controlKey: string,
@@ -436,6 +499,8 @@ function getDatabaseDescription(
     }
   } else if (controlKey === 'FormRollup') {
     description = formatRollupSettings(options.RollupSettings, tableCode);
+  } else if (controlKey === 'FormNumber' || controlKey === 'FormFormula') {
+    description = formatDataLink(options);
   } else if (controlKey === 'FormAttachment' || controlKey === 'FormPhoto' || controlKey === 'FormHandSign') {
     description = '元数据表：H_BizObjectFile';
   } else if (controlKey === 'FormUser') {
@@ -465,7 +530,11 @@ function getDatabaseDescription(
   return appendDescription(description, getComputationDescription(controlKey, options));
 }
 
-function createField(record: UnknownRecord, schemaCode: string, childTableCode?: string): FieldInfo | undefined {
+function createField(
+  record: UnknownRecord,
+  schemaCode: string,
+  childTableCode?: string
+): FieldInfo | undefined {
   const key = getString(record, 'Key');
   const options = getRecord(record.Options) || {};
   const displayName = getString(options, 'DisplayName');

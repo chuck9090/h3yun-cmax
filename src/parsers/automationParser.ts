@@ -320,6 +320,17 @@ function resolveFieldLabel(
 }
 
 /**
+ * 生成“字段名称（字段编码）”文本；无法解析名称时只显示字段编码。
+ */
+function formatFieldReference(reference: string, label: string): string {
+  const code = reference.split('.').pop() || reference;
+  if (!label) {
+    return code;
+  }
+  return label === code ? code : `${label}（${code}）`;
+}
+
+/**
  * 解析单个条件节点。
  */
 function parseCondition(
@@ -340,6 +351,7 @@ function parseCondition(
     propertyLabel,
     operator,
     operatorLabel: OPERATORS[operator] || operator,
+    valueType,
     value: isValueLess
       ? ''
       : (valueType === 'Fixed' ? rawValue : resolveReference(rawValue, fieldLabelMap))
@@ -588,7 +600,11 @@ function buildDateFieldTriggerText(
   const parts: string[] = [];
   const propertyName = getString(dateField, 'PropertyName');
   if (propertyName) {
-    parts.push(`指定日期「${resolveFieldLabel(propertyName, fieldLabelMap, schemaCode)}」`);
+    const propertyLabel = formatFieldReference(
+      propertyName,
+      resolveFieldLabel(propertyName, fieldLabelMap, schemaCode)
+    );
+    parts.push(`指定日期「${propertyLabel}」`);
   }
 
   const start = getRecord(getField(dateField, 'TriggerStartTime'));
@@ -718,7 +734,7 @@ function parseUpdatedFields(
       const childName = fieldLabelMap.childNames.get(code);
       result.push(childName ? `子表「${childName}」全部字段（${code}）` : `子表全部字段（${code}）`);
     } else {
-      result.push(label);
+      result.push(formatFieldReference(code, label));
     }
   }
 
@@ -852,15 +868,15 @@ function buildActionDetails(
         .map((joinItem) => {
           const join = getRecord(joinItem);
           if (!join) return '';
-          const source = resolveFieldLabel(
-            getString(join, 'SourcePropertyName'),
-            fieldLabelMap,
-            sourceSchemaCode
+          const sourceRef = getString(join, 'SourcePropertyName');
+          const targetRef = getString(join, 'TargetPropertyName');
+          const source = formatFieldReference(
+            sourceRef,
+            resolveFieldLabel(sourceRef, fieldLabelMap, sourceSchemaCode)
           );
-          const target = resolveFieldLabel(
-            getString(join, 'TargetPropertyName'),
-            fieldLabelMap,
-            targetCode
+          const target = formatFieldReference(
+            targetRef,
+            resolveFieldLabel(targetRef, fieldLabelMap, targetCode)
           );
           return source && target ? `${source} 等于 ${target}` : '';
         })
@@ -907,16 +923,22 @@ function parseConditionGroups(
 }
 
 /**
- * 把条件组渲染成可读文本,组间用“或”、组内用“且”。
+ * 把条件组渲染成可读文本,组间用 OR、组内用 AND。
  */
 function buildConditionText(groups: AutomationCondition[][]): string {
   return groups
     .map((group) => group
-      .map((item) => (item.value
-        ? `${item.propertyLabel} ${item.operatorLabel} ${item.value}`
-        : `${item.propertyLabel} ${item.operatorLabel}`))
-      .join(' 且 '))
-    .join(' 或 ');
+      .map((item) => {
+        const valueType = item.valueType.toLowerCase();
+        const valueText = item.value
+          ? `${valueType === 'fixed' ? '固定值：' : (valueType === 'propertyname' ? '字段：' : '')}${item.value}`
+          : '';
+        return valueText
+          ? `${item.propertyLabel} ${item.operatorLabel} ${valueText}`
+          : `${item.propertyLabel} ${item.operatorLabel}`;
+      })
+      .join(' AND '))
+    .join(' OR ');
 }
 
 /**
