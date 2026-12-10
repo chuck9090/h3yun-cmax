@@ -6,3 +6,8 @@ out/
 Thumbs.db
 .opencode
 *.zip
+
+# 插件运行时在用户工作区生成的同步产物，禁止提交，避免泄露客户数据
+氚云代码/
+cmax.json
+.h3token
