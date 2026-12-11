@@ -4,19 +4,81 @@ import { h3yunApi } from '../services/h3yunApi';
 import { fileService } from '../services/fileService';
 import { gitService } from '../services/gitService';
 import { saveProjectReadme } from '../services/projectReadme';
-import { showBuildProjectForm } from '../ui/buildProjectForm';
-import { CmaxFormEntry } from '../types';
-import { buildFolderName, CODE_FOLDER_NAME, createFolder, getCodeFolderPath } from '../utils/folderUtils';
-import { mapWithConcurrency } from '../utils/promiseUtils';
-import { FORM_REQUEST_CONCURRENCY } from '../constants/concurrency';
-import { collectAllFieldLabels } from '../services/fieldLabelService';
-import { writeAutomationFiles } from '../services/automationSync';
+import { ensureCompanyName } from '../services/companyNameService';
+import { buildSingleApp, BuildAppResult } from '../services/appBuildService';
+import { showBuildWizard, BuildWizardApp, BuildWizardRunContext } from '../ui/buildWizardForm';
+import { CmaxConfig } from '../types';
+import { CODE_FOLDER_NAME, createFolder, getCodeFolderPath } from '../utils/folderUtils';
 
 /**
- * 构建项目命令处理器
+ * 单个应用的构建结果,供最终汇总和 Git 提交使用。
+ */
+interface AppBuildOutcome {
+  appCode: string;
+  appName: string;
+  success: boolean;
+  hasWarning: boolean;
+  message?: string;
+  appFolderPath?: string;
+  result?: BuildAppResult;
+}
+
+/**
+ * 根据 cmax.json 中的已有配置,把应用列表标记为“新应用/已构建”。
+ */
+function toWizardApps(
+  applications: Array<{ appCode: string; appName: string }>,
+  existingApps: Record<string, CmaxConfig>
+): BuildWizardApp[] {
+  const configByAppCode = new Map(
+    Object.values(existingApps).map((config) => [config.appCode, config])
+  );
+
+  return applications.map((application) => {
+    const existing = configByAppCode.get(application.appCode);
+    if (!existing) {
+      return {
+        appCode: application.appCode,
+        appName: application.appName,
+        state: 'new' as const
+      };
+    }
+    return {
+      appCode: application.appCode,
+      appName: application.appName,
+      state: 'existing' as const,
+      formCount: Object.keys(existing.forms || {}).length
+    };
+  });
+}
+
+/**
+ * 判断错误是否表示 Token 失效。
+ * 只匹配明确的认证失败特征,避免“授权/认证”这类宽泛词误伤业务错误。
+ */
+function isTokenErrorMessage(message: string): boolean {
+  return /Token 已失效|\b401\b|\b403\b|未登录|登录已过期|登录过期|invalid[_ ]?token|无效的\s*token/i.test(message);
+}
+
+/**
+ * 把错误信息转换成可读提示。
+ * Token 失效时明确引导用户重新查询,而不是原样暴露接口报文。
+ */
+function describeBuildError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (isTokenErrorMessage(message)) {
+    return `Token 已失效或无效，请重新查询应用后重试（${message}）`;
+  }
+  return message;
+}
+
+/**
+ * “从氚云构建项目”命令处理器。
+ *
+ * 流程:填写 engineCode + h3_token → 查询企业下全部应用 → 多选 → 逐个构建。
+ * 多个应用复用批量同步的进度展示方式,构建完成后统一提交一次 Git。
  */
 export async function handleBuildProject(): Promise<void> {
-  // 获取工作区根目录
   const workspaceFolders = vscode.workspace.workspaceFolders;
   if (!workspaceFolders || workspaceFolders.length === 0) {
     vscode.window.showErrorMessage('请先打开一个工作区文件夹');
@@ -27,293 +89,332 @@ export async function handleBuildProject(): Promise<void> {
   const codeFolderPath = getCodeFolderPath(workspaceRoot);
   createFolder(codeFolderPath);
 
+  // 仅当工作区本身就是“氚云代码”目录且已有根配置时,预填 engineCode 与 Token。
   let presetEngineCode: string | undefined;
   let presetToken: string | undefined;
-  if (path.basename(workspaceRoot) === CODE_FOLDER_NAME) {
-    let hasWorkspaceConfig = false;
+  if (path.basename(workspaceRoot) === CODE_FOLDER_NAME && fileService.hasCmaxConfig(codeFolderPath)) {
     try {
       const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
-      hasWorkspaceConfig = fileService.hasCmaxConfig(codeFolderPath);
-      if (hasWorkspaceConfig) {
-        const appConfigs = Object.values(workspaceConfig.apps);
-        const engineCode = workspaceConfig.engineCode?.trim();
-        if (appConfigs.length > 0 && engineCode) {
-          presetEngineCode = engineCode;
-        }
+      const engineCode = workspaceConfig.engineCode?.trim();
+      if (Object.keys(workspaceConfig.apps).length > 0 && engineCode) {
+        presetEngineCode = engineCode;
       }
     } catch {
-      // 根配置不存在或无法读取时,继续使用空白构建表单。
+      // 根配置无法读取时继续使用空白表单。
     }
-
     try {
       presetToken = fileService.readToken(codeFolderPath);
     } catch {
-      // Token 不存在时由用户在构建表单中输入。
-    }
-
-    if (!hasWorkspaceConfig) {
-      presetEngineCode = undefined;
-      presetToken = undefined;
+      // Token 不存在时由用户输入。
     }
   }
 
-  // 显示输入表单
-  const inputData = await showBuildProjectForm({
+  // 每次构建独立统计结果:同一向导内可能重复构建,避免跨批次累积导致提交信息重复。
+  let outcomes: AppBuildOutcome[] = [];
+  // 保存第一步查询到的应用列表,构建时直接复用,避免二次请求走到兜底列表导致误判。
+  let queriedApps: Array<{ appCode: string; appName: string }> = [];
+
+  const outcome = await showBuildWizard({
     engineCode: presetEngineCode,
     engineCodeReadonly: !!presetEngineCode,
     h3Token: presetToken,
-    apiVersion: fileService.readWorkspaceConfig(codeFolderPath).h3yunApiVersion
-  });
-  
-  if (!inputData) {
-    return; // 用户取消
-  }
 
-  const { appCode, engineCode, h3Token } = inputData;
-  const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
-  const hasWorkspaceConfig = fileService.hasCmaxConfig(codeFolderPath);
+    async listApps(engineCode, h3Token) {
+      const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
+      h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
+      h3yunApi.setToken(h3Token, engineCode);
 
-  // 设置全局认证信息
-  h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
-  h3yunApi.setToken(h3Token, engineCode);
-
-  let builtAppFolderPath: string | undefined;
-  let builtAppName: string | undefined;
-  let buildSummary: string | undefined;
-
-  // 显示进度条
-  await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: '正在从氚云构建项目',
-      cancellable: false
+      const { applications, source } = await h3yunApi.getApplicationsWithSource();
+      queriedApps = applications.map((application) => ({
+        appCode: application.appCode,
+        appName: application.appName
+      }));
+      return {
+        apps: toWizardApps(applications, fileService.readWorkspaceConfig(codeFolderPath).apps),
+        // 站内消息兜底只覆盖产生过消息的应用,此时列表不可作为编码校验依据。
+        complete: source === 'list'
+      };
     },
-    async (progress) => {
+
+    async run(engineCode, h3Token, appCodes, context) {
+      // 重新设置一次认证信息,保证使用本次查询时的 Token 与引擎编码。
+      const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
+      h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
+      h3yunApi.setToken(h3Token, engineCode);
+
+      // 本次批次的结果单独收集,再次构建时不会与上一批混淆。
+      outcomes = [];
+
+      // 首次构建时查询一次 System 用户 ID,后续应用复用。
+      let systemUserId = workspaceConfig.systemUserId;
+      if (!systemUserId) {
+        systemUserId = await h3yunApi.getSystemUserId();
+        if (!systemUserId) {
+          context.postLog(appCodes[0], 'warning', '无法获取 System 用户 ID，cmax.json 中将不包含 systemUserId 字段。');
+        }
+      }
+
+      // 企业名称注册后基本不变：已有值时直接复用，只有缺失才查询接口。
+      await ensureCompanyName(codeFolderPath);
+
+      let tokenFailed = false;
       try {
-        // Step 1: 获取应用信息
-        progress.report({ message: '正在获取应用信息...', increment: 5 });
-        let application;
-        try {
-          application = await h3yunApi.getApplication(appCode);
-        } catch (apiError) {
-          const errorMsg = apiError instanceof Error ? apiError.message : String(apiError);
-          
-          // 检查是否是 Token 失效
-          if (errorMsg.includes('401') || errorMsg.includes('认证') || errorMsg.toLowerCase().includes('token')) {
-            vscode.window.showErrorMessage(
-              'Token 已失效或无效,请重新构建项目并输入新的 Token。\n\n' +
-              '获取方法:\n' +
-              '1. 在浏览器中登录氚云平台\n' +
-              '2. 按 F12 打开开发者工具\n' +
-              '3. 切换到 Application/存储 标签\n' +
-              '4. 找到 Cookies 中的 h3_token\n' +
-              '5. 复制其值并重新运行此命令',
-              { modal: true }
-            );
-            throw new Error('Token 已失效或无效');
-          }
-          
-          throw apiError;
-        }
-
-        // Step 2: 创建应用文件夹
-        progress.report({ message: `正在创建应用文件夹: ${application.appName}...`, increment: 10 });
-        const { folderPath: appFolderPath, suffix: appSuffix } = fileService.createAppFolder(
+        const result = await buildSelectedApps(
           codeFolderPath,
-          application.appName,
-          application.appCode
+          engineCode,
+          systemUserId,
+          appCodes,
+          queriedApps,
+          context,
+          outcomes
         );
-        builtAppFolderPath = appFolderPath;
-        builtAppName = application.appName;
-
-        const appFolderName = `${application.appName}(${appSuffix})`;
-        vscode.window.showInformationMessage(`已创建应用文件夹: ${appFolderName}`);
-
-        // Step 3: 获取表单列表
-        progress.report({ message: '正在获取表单列表...', increment: 10 });
-        const existingConfig = fileService.readWorkspaceConfig(codeFolderPath).apps[appSuffix];
-        const knownFormCodes = new Set(
-          Object.values(existingConfig?.forms || {}).map((form) => form.formCode)
-        );
-        const forms = await h3yunApi.getForms(appCode, knownFormCodes);
-        const loadFormFailures = h3yunApi.consumeLoadFormFailures();
-        if (loadFormFailures.length > 0) {
-          const failureNames = loadFormFailures.map((failure) => failure.name).join('、');
-          fileService.saveFailedNodesReport(codeFolderPath, application.appName, loadFormFailures);
-          throw new Error(`无法确认以下表单的最新结构: ${failureNames},已取消本次构建`);
-        }
-
-        if (existingConfig) {
-          if (existingConfig.appName !== application.appName) {
-            fileService.saveFailedNodesReport(codeFolderPath, existingConfig.appName, []);
-          }
-          const currentFormCodes = new Set(forms.map((form) => form.formCode));
-          for (const [suffix, form] of Object.entries(existingConfig.forms || {})) {
-            if (currentFormCodes.has(form.formCode)) continue;
-            fileService.deleteFolderIfExists(path.join(appFolderPath, buildFolderName(form.formName, suffix)));
-          }
-        }
-
-        // 首次构建时查询 System 用户 ID,后续应用复用根配置中的值。
-        let systemUserId = workspaceConfig.systemUserId;
-        if (!hasWorkspaceConfig && !systemUserId) {
-          progress.report({ message: '正在查询 System 用户 ID...', increment: 5 });
-          systemUserId = await h3yunApi.getSystemUserId();
-          if (!systemUserId) {
-            vscode.window.showWarningMessage(
-              '无法获取 System 用户 ID,cmax.json 中将不包含 systemUserId 字段。'
-            );
-          }
-        }
-
-        if (forms.length === 0) {
-          vscode.window.showWarningMessage('该应用下没有表单');
-          fileService.createCmaxConfig(
-            codeFolderPath, appSuffix, appCode, engineCode, application.appName, {},
-            workspaceConfig.h3yunApiVersion, systemUserId || undefined
-          );
+        tokenFailed = result.tokenFailed;
+        return result;
+      } finally {
+        // Token 失效时不要把无效 Token 写回 .h3token,否则会影响后续同步。
+        if (!tokenFailed) {
           fileService.saveToken(codeFolderPath, h3Token);
-          fileService.ensureGitIgnore(codeFolderPath);
-           fileService.saveFailedNodesReport(codeFolderPath, application.appName, []);
-          saveProjectReadme(codeFolderPath);
-          buildSummary = '项目构建成功! 该应用下没有表单';
-          return;
         }
-
-        // Step 4: 循环处理每个表单
-        const formsRecord: Record<string, CmaxFormEntry> = {};
-        let existingFormConfig: Record<string, CmaxFormEntry> = {};
-        try {
-          existingFormConfig = fileService.readCmaxConfig(codeFolderPath, appSuffix).forms || {};
-        } catch {
-          // 新应用没有既有配置时从空映射开始。
-        }
-        const usedFormMappings = new Map(
-          Object.entries(existingFormConfig)
-            .map(([suffix, entry]) => [suffix, entry.formCode] as [string, string])
-        );
-        const totalForms = forms.length;
-
-        await mapWithConcurrency(forms, FORM_REQUEST_CONCURRENCY, async (form, i) => {
-
-          progress.report({
-            message: `正在处理表单 ${i + 1}/${totalForms}: ${form.formName}...`,
-            increment: undefined
-          });
-
-          try {
-            const codes = await h3yunApi.getFormAllCodes(form.formCode, form.formName);
-            const { folderPath: formFolderPath, suffix: formSuffix } = fileService.createFormFolder(
-              appFolderPath,
-              form.formName,
-              form.formCode,
-              usedFormMappings
-            );
-            fileService.saveFormCodes(formFolderPath, codes);
-
-            formsRecord[formSuffix] = {
-              formCode: form.formCode,
-              formName: form.formName,
-              ...(form.groupPath ? { groupPath: form.groupPath } : {})
-            };
-          } catch (error) {
-            console.error(`处理表单 "${form.formName}" 失败:`, error);
-            const existingEntry = Object.entries(existingFormConfig)
-              .find(([, entry]) => entry.formCode === form.formCode);
-            if (existingEntry) {
-              formsRecord[existingEntry[0]] = existingEntry[1];
-            }
-            vscode.window.showWarningMessage(`表单 "${form.formName}" 处理失败: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        });
-
-        // 按氚云应用菜单顺序重排表单记录,避免并发写入导致 cmax.json 与 README 中的顺序随机。
-        const suffixByFormCode = new Map(
-          Object.entries(formsRecord).map(([suffix, entry]) => [entry.formCode, suffix])
-        );
-        const orderedFormsRecord: Record<string, CmaxFormEntry> = {};
-        for (const form of forms) {
-          const suffix = suffixByFormCode.get(form.formCode);
-          if (suffix) {
-            orderedFormsRecord[suffix] = formsRecord[suffix];
-          }
-        }
-        for (const [suffix, entry] of Object.entries(formsRecord)) {
-          if (!orderedFormsRecord[suffix]) {
-            orderedFormsRecord[suffix] = entry;
-          }
-        }
-
-        // Step 6: 创建 cmax.json 配置文件
-        progress.report({ message: '正在生成配置文件...', increment: 90 });
-        fileService.createCmaxConfig(
-          codeFolderPath, appSuffix, appCode, engineCode, application.appName, orderedFormsRecord,
-          workspaceConfig.h3yunApiVersion, systemUserId || undefined
-        );
-
-        // 自动化按应用一次性获取,直接覆盖写入各表单目录,不参与代码冲突处理。
-        progress.report({ message: '正在获取自动化配置...', increment: 95 });
-        const automationResult = await h3yunApi.getAutomations(
-          appCode,
-          collectAllFieldLabels(codeFolderPath)
-        );
-        const automationSummary = writeAutomationFiles(
-          appFolderPath,
-          orderedFormsRecord,
-          automationResult.formAutomations
-        );
-        fileService.saveToken(codeFolderPath, h3Token);
         fileService.ensureGitIgnore(codeFolderPath);
-        fileService.saveFailedNodesReport(codeFolderPath, application.appName, []);
         saveProjectReadme(codeFolderPath);
-
-        progress.report({ message: '完成!', increment: 100 });
-
-        buildSummary = `项目构建成功! 共处理 ${Object.keys(orderedFormsRecord).length}/${totalForms} 个表单, 自动化: ${automationSummary.automationCount}`;
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        vscode.window.showErrorMessage(`构建项目失败: ${errorMessage}`);
-        throw error;
       }
     }
-  );
+  });
 
-  if (!builtAppFolderPath || !buildSummary) {
+  if (!outcome.started) {
     return;
   }
 
-  const repositoryExists = await gitService.hasRepository(codeFolderPath);
-  const gitAction = await vscode.window.showInformationMessage(
-    `${buildSummary}\n\n是否要提交添加 ${builtAppName} 应用的构建文件?`,
-    { modal: true },
-    '提交',
-    '跳过'
+  await offerCommit(codeFolderPath, outcomes);
+}
+
+/**
+ * 规范化应用编码:去掉所有空白与零宽字符。
+ * 接口返回或用户粘贴的编码可能带空格、换行、零宽空格等不可见字符,
+ * 前端校验、后端匹配、接口请求都必须使用同一口径,否则会出现"编码没填错却匹配不上"。
+ */
+function normalizeAppCode(value: string | undefined | null): string {
+  return String(value ?? '').replace(/[\s\u200b-\u200d\ufeff]+/g, '');
+}
+
+/**
+ * 按用户勾选的顺序逐个构建应用,把进度写回向导。
+ */
+async function buildSelectedApps(
+  codeFolderPath: string,
+  engineCode: string,
+  systemUserId: string | undefined,
+  appCodes: string[],
+  applications: Array<{ appCode: string; appName: string }>,
+  context: BuildWizardRunContext,
+  outcomes: AppBuildOutcome[]
+): Promise<{ successCount: number; failedCount: number; partialCount: number; cancelled: boolean; tokenFailed: boolean }> {
+  // key 使用规范化后的编码,与前端传入保持一致。
+  const appByCode = new Map(
+    applications.map((application) => [normalizeAppCode(application.appCode), application])
   );
 
-  if (gitAction !== '提交') {
-    vscode.window.showInformationMessage(buildSummary);
+  let successCount = 0;
+  let failedCount = 0;
+  let partialCount = 0;
+  let cancelled = false;
+  let tokenFailed = false;
+
+  for (const appCode of appCodes) {
+    // 窗口已关闭时停止后续应用,剩余应用会在下方统一标记为未开始。
+    if (context.isCancelled()) {
+      cancelled = true;
+      break;
+    }
+
+    // 用规范化后的编码匹配,与前端传入的编码口径保持一致。
+    const normalizedCode = normalizeAppCode(appCode);
+    const application = appByCode.get(normalizedCode);
+    if (!application) {
+      // 列表里没有的编码:用功能节点接口按编码单独确认,列表走兜底时也能构建合法编码。
+      const resolved = await h3yunApi.resolveApplication(normalizedCode);
+
+      // 编码无效,或编码有效但拿不到应用名称(无法确定目录名),都按失败处理。
+      if (!resolved || resolved.status === 'existNoName') {
+        const message = !resolved
+          ? '未找到该应用编码，请检查是否正确'
+          : '该应用编码有效，但未能获取应用名称，无法确定应用目录名，请在应用列表恢复后再构建';
+        context.postStatus(appCode, 'failed', message);
+        context.postLog(appCode, 'warning', message + '，已跳过');
+        outcomes.push({
+          appCode,
+          appName: appCode,
+          success: false,
+          hasWarning: false,
+          message
+        });
+        failedCount++;
+        continue;
+      }
+      appByCode.set(normalizedCode, resolved.application);
+    }
+
+    const targetApp = appByCode.get(normalizedCode)!;
+    // 把解析到的应用名称回传前端,进度区显示名称而不是编码。
+    if (targetApp.appName && targetApp.appName !== appCode) {
+      context.postAppName?.(appCode, targetApp.appName);
+    }
+    context.postStatus(appCode, 'running');
+
+    try {
+      const result = await buildSingleApp(
+        codeFolderPath,
+        engineCode,
+        targetApp,
+        systemUserId,
+        {
+          progress: (message) => context.postProgress(appCode, message),
+          warning: (message) => context.postLog(appCode, 'warning', message),
+          isCancelled: context.isCancelled
+        }
+      );
+
+      outcomes.push({
+        appCode,
+        appName: targetApp.appName,
+        success: true,
+        hasWarning: result.hasWarning,
+        appFolderPath: result.appFolderPath,
+        result
+      });
+
+      const formInfo = `表单 ${result.builtFormCount}/${result.totalFormCount} 个，自动化 ${result.automationCount} 个`;
+      if (result.hasWarning) {
+        context.postStatus(appCode, 'partial');
+        context.postLog(appCode, 'info', `构建完成（部分表单失败），${formInfo}`);
+        partialCount++;
+      } else {
+        context.postStatus(appCode, 'success');
+        context.postLog(appCode, 'info', `构建完成，${formInfo}`);
+        successCount++;
+      }
+    } catch (error) {
+      const message = describeBuildError(error);
+      // 完整错误同时打到扩展调试控制台和 Webview 日志,方便定位失败原因。
+      console.error(`构建应用 "${targetApp.appName}" 失败:`, error);
+      outcomes.push({
+        appCode,
+        appName: targetApp.appName,
+        success: false,
+        hasWarning: false,
+        message
+      });
+      context.postStatus(appCode, 'failed', message);
+      context.postLog(appCode, 'warning', `构建失败: ${message}`);
+      failedCount++;
+
+      // Token 失效时后续应用必然同样失败,直接停止本批次。
+      if (isTokenErrorMessage(message)) {
+        cancelled = true;
+        tokenFailed = true;
+        break;
+      }
+    }
+  }
+
+  if (cancelled) {
+    // 未开始的应用都标记为已跳过,不论面板是否已关闭,避免一直停留在“等待中”。
+    const builtCodes = new Set(outcomes.map((item) => item.appCode));
+    for (const appCode of appCodes) {
+      if (builtCodes.has(appCode)) {
+        continue;
+      }
+      context.postStatus(appCode, 'skipped', '未开始构建');
+    }
+  }
+
+  return { successCount, failedCount, partialCount, cancelled, tokenFailed };
+}
+
+/**
+ * 构建完成后询问并统一提交一次 Git。
+ */
+async function offerCommit(codeFolderPath: string, outcomes: AppBuildOutcome[]): Promise<void> {
+  const succeeded = outcomes.filter((item) => item.success);
+  if (succeeded.length === 0) {
+    const failedCount = outcomes.filter((item) => !item.success).length;
+    if (failedCount > 0) {
+      vscode.window.showErrorMessage(`构建失败: ${failedCount} 个应用均未成功，未执行 Git 提交`);
+    }
     return;
   }
+
+  const appNames = succeeded.map((item) => item.appName);
+  // 应用较多或名字较长时截断提交标题,避免 commit message 过长。
+  const appNameList = appNames.length > 5
+    ? `${appNames.slice(0, 5).join('、')} 等 ${appNames.length} 个`
+    : appNames.join('、');
+  const formTotal = succeeded.reduce((sum, item) => sum + (item.result?.builtFormCount || 0), 0);
+  const automationTotal = succeeded.reduce((sum, item) => sum + (item.result?.automationCount || 0), 0);
+  const partialCount = succeeded.filter((item) => item.hasWarning).length;
+  const failedCount = outcomes.filter((item) => !item.success).length;
+
+  const summaryParts = [
+    `项目构建完成! 应用: ${succeeded.length} 个，表单: ${formTotal} 个，自动化: ${automationTotal} 个`
+  ];
+  if (partialCount > 0) {
+    summaryParts.push(`部分完成 ${partialCount} 个`);
+  }
+  if (failedCount > 0) {
+    summaryParts.push(`失败 ${failedCount} 个`);
+  }
+  const summary = summaryParts.join('，');
+  const commitMessage = `添加${appNameList}应用`;
+
+  if (failedCount > 0) {
+    const detail = outcomes
+      .filter((item) => !item.success)
+      .map((item) => `${item.appName}: ${item.message || '未知错误'}`)
+      .join('\n');
+    const action = await vscode.window.showWarningMessage(
+      `${summary}\n\n以下应用构建失败，其目录不会提交:\n${detail}`,
+      { modal: true },
+      '提交',
+      '跳过'
+    );
+    if (action !== '提交') {
+      vscode.window.showInformationMessage(summary);
+      return;
+    }
+  } else {
+    const action = await vscode.window.showInformationMessage(
+      `${summary}\n\n是否提交本次构建的 ${succeeded.length} 个应用?`,
+      { modal: true },
+      '提交',
+      '跳过'
+    );
+    if (action !== '提交') {
+      vscode.window.showInformationMessage(summary);
+      return;
+    }
+  }
+
+  const appFolderPaths = succeeded
+    .map((item) => item.appFolderPath)
+    .filter((folderPath): folderPath is string => !!folderPath);
 
   try {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: '正在提交应用构建文件',
+        title: '正在提交构建文件',
         cancellable: false
       },
       async (progress) => {
-        progress.report({ message: repositoryExists ? '正在执行 git add 和 git commit...' : '正在初始化 Git 仓库并提交...' });
-        await gitService.initAndCommit(codeFolderPath, `添加${builtAppName}应用`, builtAppFolderPath!);
+        progress.report({ message: '正在执行 git add 和 git commit...' });
+        await gitService.commitPaths(codeFolderPath, commitMessage, appFolderPaths);
       }
     );
 
-    vscode.window.showInformationMessage(
-      `${buildSummary}\n应用文件已提交，提交信息：添加${builtAppName}应用`
-    );
+    vscode.window.showInformationMessage(`${summary}\n应用文件已提交，提交信息：${commitMessage}`);
   } catch (error) {
     vscode.window.showWarningMessage(
-      `${buildSummary}\nGit 初始化或提交失败: ${error instanceof Error ? error.message : String(error)}`,
+      `${summary}\nGit 初始化或提交失败: ${error instanceof Error ? error.message : String(error)}`,
       { modal: true }
     );
   }

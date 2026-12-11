@@ -87,6 +87,10 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
 
   lines.push('# 氚云代码项目说明');
   lines.push('');
+  if (config.companyName) {
+    lines.push(`> 所属企业：${config.companyName}`);
+    lines.push('');
+  }
   lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表与前后端代码，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
   lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写；“从氚云批量同步”会在每个应用同步完成后重写。请勿手工修改；同步自动化和同步业务规则不会重写本文件。');
   lines.push('');
@@ -130,6 +134,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('{');
   lines.push('  "version": 2,');
   lines.push('  "engineCode": "企业引擎编码",');
+  lines.push('  "companyName": "企业名称",');
   lines.push('  "h3yunApiVersion": "new",');
   lines.push('  "systemUserId": "System 用户的 ObjectId",');
   lines.push('  "apps": {');
@@ -152,6 +157,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('');
   lines.push('- `version`：根配置格式版本，当前为 `2`。');
   lines.push('- `engineCode`：企业引擎编码，同一“氚云代码”目录下的所有应用共用。');
+  lines.push('- `companyName`：企业名称，构建或同步时通过系统集成接口自动获取，用于标识这批代码所属客户；接口查询失败时不写入。');
   lines.push('- `h3yunApiVersion`：氚云接口版本，`new` 为新版接口，`legacy` 为老版接口。');
   lines.push('- `systemUserId`：System 用户的 ObjectId，供 MCP 等工具执行 SQL 查询时使用。');
   lines.push('- `apps`：以应用目录后缀（如 `a1a2b3c`）为 key 的应用配置映射。');

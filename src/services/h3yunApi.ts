@@ -41,6 +41,18 @@ class H3YunApiFacade {
     return this.service.getApplication(appCode);
   }
 
+  getApplications() {
+    return this.service.getApplications();
+  }
+
+  getApplicationsWithSource() {
+    return this.service.getApplicationsWithSource();
+  }
+
+  resolveApplication(appCode: string) {
+    return this.service.resolveApplication(appCode);
+  }
+
   getForms(appCode: string, knownFormCodes?: Set<string>) {
     return this.service.getForms(appCode, knownFormCodes);
   }
@@ -83,6 +95,10 @@ class H3YunApiFacade {
 
   getSystemUserId() {
     return this.service.getSystemUserId();
+  }
+
+  getCompanyName() {
+    return this.service.getCompanyName();
   }
 
   queryFormNames(formCode: string, systemUserId?: string) {

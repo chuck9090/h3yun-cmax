@@ -175,7 +175,7 @@ function escapeHtml(value: string): string {
 }
 
 /**
- * 生成 Webview HTML。样式与 buildProjectForm.ts 保持一致。
+ * 生成 Webview HTML。样式与构建向导页面风格保持一致。
  */
 function getWebviewContent(apps: SyncAllAppsApp[]): string {
   const appItems = apps

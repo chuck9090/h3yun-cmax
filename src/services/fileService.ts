@@ -335,6 +335,27 @@ export class FileService {
   }
 
   /**
+   * 更新氚云代码目录下 cmax.json 中的企业名称。
+   * 企业名称只用于标识这批代码所属客户,查询失败时保留原值,不覆盖为空。
+   * @param codeFolderPath 氚云代码目录路径
+   * @param companyName 企业名称
+   */
+  setCompanyName(codeFolderPath: string, companyName: string | undefined): void {
+    const normalizedName = typeof companyName === 'string' ? companyName.trim() : '';
+    if (!normalizedName) {
+      return;
+    }
+
+    const workspaceConfig = this.readWorkspaceConfig(codeFolderPath);
+    if (workspaceConfig.companyName === normalizedName) {
+      return;
+    }
+
+    workspaceConfig.companyName = normalizedName;
+    this.saveWorkspaceConfig(codeFolderPath, workspaceConfig);
+  }
+
+  /**
    * 保存氚云认证 Token
    * @param codeFolderPath 氚云代码根目录路径
    * @param token 氚云认证 Token
@@ -440,6 +461,7 @@ export class FileService {
     return {
       version: 2,
       engineCode: config.engineCode,
+      companyName: config.companyName,
       h3yunApiVersion: config.h3yunApiVersion === 'legacy' ? 'legacy' : DEFAULT_H3YUN_API_VERSION,
       systemUserId: config.systemUserId,
       apps
@@ -453,6 +475,7 @@ export class FileService {
     const orderedConfig: CmaxWorkspaceConfig = {
       version: 2,
       ...(config.engineCode ? { engineCode: config.engineCode } : {}),
+      ...(config.companyName ? { companyName: config.companyName } : {}),
       ...(config.h3yunApiVersion ? { h3yunApiVersion: config.h3yunApiVersion } : {}),
       ...(config.systemUserId ? { systemUserId: config.systemUserId } : {}),
       apps: config.apps

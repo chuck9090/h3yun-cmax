@@ -8,7 +8,7 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 
 插件主要提供以下命令：
 
-- `h3yun-cmax.buildProject`：从氚云构建本地项目。
+- `h3yun-cmax.buildProject`：从氚云构建本地项目。填写 engineCode 和 Token 后可查询企业下的全部应用，勾选多个应用后批量构建；应用重名或数量超过 20 个时自动改为填写应用编码。
 - `h3yun-cmax.syncProject`：从氚云同步已有本地项目，同步表单设计、代码与自动化。
 - `h3yun-cmax.syncAllApps`：打开批量同步 Webview，勾选多个应用后逐个执行完整同步。
 - `h3yun-cmax.syncFormDesign`：分项同步，仅同步表单设计（`fields.md`）。
@@ -61,25 +61,29 @@ h3yun-cmax/
 
 ### 从氚云构建项目
 
-主文件：`src/commands/buildProject.ts`
+主文件：`src/commands/buildProject.ts`（单应用构建逻辑在 `src/services/appBuildService.ts`，界面在 `src/ui/buildWizardForm.ts`）
 
-核心流程：
+构建是两步式向导，不再逐个输入应用编码：
 
-1. 获取当前 VSCode 工作区根目录。
-2. 打开构建表单，让用户输入应用编码、企业引擎编码 `enginecode` 和 `h3_token`。
-3. 调用氚云接口获取应用信息。
-4. 在工作区下创建“氚云代码”目录，并在其下创建应用文件夹。应用后缀为 `a` 加应用编码 MD5 前 6 位,冲突时逐步增加 MD5 前缀长度。
-5. 获取应用下的表单列表。
-6. 为每个表单创建表单文件夹。表单后缀为 `f` 加表单编码 MD5 前 6 位,冲突时逐步增加 MD5 前缀长度。
-7. 拉取表单字段、表单前端、表单后端、列表前端、列表后端代码,并按应用获取自动化配置写入各表单的 `automation.md`。
-8. 更新“氚云代码”目录下统一的 `cmax.json`,写入根级共享的 `engineCode`、接口版本和 `systemUserId`,以及当前应用的应用编码和表单映射。表单映射按氚云应用菜单顺序写入,并记录表单所属分组名称 `groupPath`。
-9. 保存统一的 `.h3token` 到“氚云代码”目录。
-10. 在“氚云代码”目录创建或更新 `.gitignore`，避免提交 Token 和常见 AI 工具缓存目录。
-11. 在“氚云代码”根目录保存节点获取失败报告 `failed-nodes(应用名称).md`。
-12. 根据最新 `cmax.json` 重写“氚云代码”根目录的 `README.md`,按“应用 → 分组 → 表单”展示项目结构。
-13. 询问用户是否提交本次添加应用的构建文件;如果尚未初始化 Git,提交时由工具在后台自动初始化,不在弹窗中单独提示。
+1. 第一步填写企业引擎编码 `enginecode` 与 `h3_token`，点“查询应用”。
+2. `listApps` 回调调用 `h3yunApi.getApplications()` 拉取企业下全部应用，按 `cmax.json` 已有配置标记为“新应用”或“已构建（附带表单数）”。多选列表中**默认全部不勾选**，由用户逐个勾选，避免误同步整个企业的应用。
+3. 向导判断展示哪种选择方式：**应用名称有重名**（`forceManualOnDuplicate`，默认开启）或**应用数量超过 `maxMultiSelectApps`**（默认 20）时，不展示多选列表，改为让用户逐行填写应用编码——因为重名时无法靠名称区分应用，应用过多时多选容易勾错且一次构建量过大；只有两者都不满足时才展示多选列表，列表**默认全部不勾选**。
+4. 第二步勾选应用或填写编码后点“构建勾选应用”（手工模式下按钮为“构建指定应用”），所有目标应用按列表/填写顺序逐个串行构建。手工模式为“每行一个编码”的输入框（带序号、可增删行），编码会与第一步查询到的应用列表即时比对（忽略空格和换行），未匹配或重复的行标红提示；**每一行都必须填写**，否则提示第几行为空。结果展示区独立于选择区，两种模式都能看到每个应用的进度和日志；构建开始后第一步会自动收起，只保留进度和“关闭”按钮。
+5. 每个应用复用 `buildSingleApp()`：创建/复用应用目录 → 获取表单列表 → 拉取表单与代码 → 写自动化 → 更新根 `cmax.json` 中该应用的配置。
+6. 全部结束后重写根 `README.md`、保存 `.h3token` 与 `.gitignore`，并询问是否统一提交一次 Git（提交信息形如 `添加A、B应用`，通过 `gitService.commitPaths()` 一次暂存多个应用目录）。
 
-构建命令如果发现当前工作区就是“氚云代码”目录,会从根 `cmax.json` 和 `.h3token` 预填根级共享的企业引擎编码与 Token。一个“氚云代码”工作区只使用一个根级企业引擎编码。Token 保持可编辑;Token 验证失败时构建表单不关闭,用户可替换 Token 后重试。`systemUserId` 仅在根 `cmax.json` 尚不存在（首次构建）时查询;已有根配置缺少该字段时不会自动补查，后续新增应用和同步直接复用根级值。
+单个应用内的流程要点：
+
+- 创建应用目录、表单目录，后缀分别为 `a`/`f` 加编码 MD5 前缀，冲突时逐步加长。
+- 按应用菜单顺序写入表单映射，并记录分组名称 `groupPath`。
+- 已知表单的 `LoadForm` 失败会中断该应用的构建，不把“这次没取到”的表单当成已删除。
+- 单个表单处理失败只记录警告，并保留既有表单配置；该应用标记为“部分完成”，仍会出现在 Git 提交中。
+- Token 失效时停止整批构建，保留已完成的应用结果。
+- `systemUserId` 在本次构建中查询一次后供所有应用复用；`companyName` 由 `ensureCompanyName()` 按需补查。
+
+构建命令如果发现当前工作区就是“氚云代码”目录且已有根配置,会从根 `cmax.json` 和 `.h3token` 预填根级共享的企业引擎编码与 Token,并把 enginecode 设为只读。Token 保持可编辑;Token 验证失败时向导不关闭,用户可替换 Token 后重新查询。一个“氚云代码”工作区只使用一个根级企业引擎编码。若根配置缺少 `systemUserId`，本次构建会查询一次并写入。
+
+企业名称 `companyName` 由 `src/services/companyNameService.ts` 的 `ensureCompanyName()` 统一维护,构建和同步开始时各调用一次:根 `cmax.json` 已有该字段时直接复用,不发请求;为空时才调用 `POST /Console/Systemintergration/OnAction`（`ActionName: GetCompanyDevelopmentInfo`）查询一次并写入。企业名称注册后基本不变,不要改成每次构建/同步都请求。接口失败或未返回名称时保持缺失,下次再补查;手工填写的值不会被覆盖。
 
 构建命令是本插件最重要的入口之一。涉及文件夹创建、API 调用、代码写入、配置生成和 Git 初始化。
 
@@ -216,9 +220,10 @@ const GITIGNORE_ENTRIES = [
 
 - `src/types/index.ts`：定义 `H3YunApiVersion` 和 `CmaxWorkspaceConfig.h3yunApiVersion`。
 - `src/services/fileService.ts`：创建、读取和写回 `cmax.json` 时处理接口版本默认值和保留逻辑。
+- `src/services/companyNameService.ts`：按需补查并写回根级企业名称 `companyName`，已有值时直接复用。
 - `src/commands/buildProject.ts`：新建工作区时默认使用 `new`,已有工作区时复用根级配置。
 - `src/commands/syncProject.ts`：同步时按根级 `cmax.json` 中的 `h3yunApiVersion` 设置接口版本。
-- `src/ui/buildProjectForm.ts`：构建或重新输入 Token 时,使用当前流程指定的接口版本进行验证。
+- `src/ui/buildWizardForm.ts`：构建向导不再做接口版本选择，接口版本由 `buildProject.ts` 读取根 `cmax.json` 后通过 `setApiVersion()` 设置；Token 重新输入改用 `syncProject.ts` 中的原生输入框。
 
 ### `src/services/h3yunApi.ts`
 
@@ -248,7 +253,8 @@ src/services/h3yunApi.ts
 主要职责：
 
 - 设置和缓存全局 Token 与 `enginecode`,并在请求 Headers 中携带二者。
-- 获取应用信息。
+- 获取应用信息与应用列表。`getApplicationsWithSource()` 优先调用 `/v1/functionnode/app/list`；该接口失败或返回空时回退到 `/v1/toolkit/internalmessage/list`，按站内消息中的 `appCode`/`appName` 去重提取应用（站内消息只能覆盖产生过消息的应用，仅作兜底），返回值同时带 `source` 标记列表是否完整。
+- 按应用编码确认应用是否存在：`resolveApplication()` 先查应用列表取名称；列表里没有时再用 `/v1/functionnode/children`（`parentCode=appCode`）验证。返回 `resolved`（存在且有名称）、`existNoName`（存在但拿不到名称）或 `undefined`（无效）。`existNoName` 由调用方按失败处理，不使用应用编码作为文件夹名。
 - 获取应用下的功能节点和表单列表,应用菜单只调用一次 `children` 接口,按节点间的 `parentCode` 关系识别分组节点并还原菜单树,再按接口返回顺序深度优先展开,得到与氚云应用菜单一致的表单顺序和分组名称。
 - 判断功能节点是否是表单。
 - 获取字段设计数据。
@@ -257,6 +263,7 @@ src/services/h3yunApi.ts
 - 按同步范围获取内容: `getFormCodes(formCode, scope)` 只请求范围内需要的接口,`getFormAllCodes()` 等价于 `scope = 'all'`。
 - 获取应用下全部自动化: `getAutomations(appCode, fieldLabelIndex)` 调用 `/Automatic/OnAction` 的 `LoadTriggersByAppCode`,一次取回该应用下所有表单的自动化。
 - 获取单个表单的业务规则: `getBusinessRules(formCode)` 调用 `/Console/FormulaEventHandler/OnAction` 的 `LoadFormulaEventHandlers`,由 `businessRuleParser` 解析为 `BusinessRule[]`。
+- 查询企业名称: `getCompanyName()` 调用 `/Console/Systemintergration/OnAction` 的 `GetCompanyDevelopmentInfo`,返回 `ReturnData.CompanyName`,失败时返回空字符串。
 - 在远端代码为空时使用 `default-code/` 中的默认模板。
 - 记录部分节点请求失败信息，供构建或同步后生成报告。
 
@@ -342,6 +349,7 @@ src/services/h3yunApi.ts
 主要职责：
 
 - 读取根 `cmax.json`,按应用、分组、表单三级生成项目结构说明。
+- 在文件顶部标注所属企业名称(`companyName`),便于打开目录即确认这批代码属于哪个客户。
 - 说明本地目录结构、`cmax.json`、`.h3token` 等核心文件的用途。
 - 按 `cmax.json` 中记录的顺序展示表单,弥补本地目录按名称排序、且不体现分组层级的问题。
 - 构建和同步完成后调用,重写 `README.md`。
@@ -355,21 +363,48 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 - 执行 `git init`。
 - 按应用目录范围执行 `git add`，并同步纳入仓库级 `.gitignore`。
 - 执行 `git commit -m <message>`。
+- `commitPaths()` 支持一次暂存并提交多个应用目录，用于构建时批量勾选应用的场景。
 - 捕获 Git 命令错误并返回可读错误信息。
 
-当前实现使用 `execFile`，避免拼接 shell 命令带来的转义问题。只有“从氚云构建项目”会执行 Git 提交：提交时按应用目录范围执行 `git add`，并同步纳入根 `cmax.json`、`README.md` 和 `.gitignore`，不会暂存其他应用目录的代码。同步流程不执行任何 Git 操作。
+当前实现使用 `execFile`，避免拼接 shell 命令带来的转义问题。只有“从氚云构建项目”会执行 Git 提交：批量构建结束后统一询问一次，按本次勾选的应用目录范围执行 `git add`，并同步纳入根 `cmax.json`、`README.md` 和 `.gitignore`，不会暂存其他应用目录的代码。同步流程不执行任何 Git 操作。
 
-### `src/ui/buildProjectForm.ts`
+### `src/ui/buildWizardForm.ts`
 
-构建项目输入表单 Webview。
+“从氚云构建项目”的两步式 Webview 向导。
 
 主要职责：
 
-- 展示应用编码、`enginecode` 和 Token 输入界面。
-- 读取 `assets/token-guide.html` 作为 Token 获取说明。
-- 校验用户输入是否为空。
-- 调用氚云接口验证 `enginecode`、Token 和应用编码。
-- 将校验通过的输入返回给构建命令。
+- 第一步填写 `enginecode` 与 `h3_token`，点“查询应用”后通过 `listApps` 回调拉取应用列表。
+- 列表按 `state` 区分“新应用”和“已构建”，已构建的显示本地表单数量，**默认全部不勾选**，支持全选/取消全选。
+- 应用重名或数量超过 `maxMultiSelectApps`（默认 20）时，不展示多选列表，改为“填写应用编码”模式：默认为一行带序号的输入框，点“+”增行、点“−”删行；输入时用第一步查到的 `knownCodes` 即时校验（按 `normalizeCode` 去掉空白后比对），未匹配/重复标红；点击构建时校验每一行必填，列表完整时还要求编码必须命中列表。
+- 应用列表接口 `/v1/functionnode/app/list` 失败时会回退到 `/v1/toolkit/internalmessage/list`，该兜底只覆盖产生过消息的应用，因此 `getApplicationsWithSource()` 会返回 `source`，前端据 `listComplete` 决定是否用列表硬校验编码。
+- 编码是否真实存在由 `h3yunApi.resolveApplication(appCode)` 判断：先查应用列表取名称，列表里没有时再调用 `/v1/functionnode/children`（`parentCode=appCode`）。返回三种结果：`resolved`（存在且拿到名称）、`existNoName`（编码有效但拿不到名称）、`undefined`（编码无效）。**`existNoName` 按失败处理**，不会用应用编码充当文件夹名，避免污染本地项目结构。
+- 第二步点“构建勾选应用”（手工模式下为“构建指定应用”）后按选定顺序调用 `run`，在同一窗口展示每个应用的状态、当前步骤和日志。结果条目放在独立的 `#resultList`，不随多选/手工模式切换而隐藏。
+- 构建开始后收起第一步（`#paramSection`），只保留进度、结果和“关闭”按钮；“关闭”在构建结束后等同于“完成”，直接进入 Git 提交确认。
+- 窗口关闭时把 `isCancelled` 置为 `true`，停止后续应用与当前应用剩余的表单请求；支持回到参数页重新查询。
+- 查询阶段的错误显示在参数区独立的提示条（`#queryError`），不依赖构建进度区。
+- 样式沿用批量同步页面的视觉风格（各自内联 CSS），保持 VSCode 主题变量一致。
+
+### `src/services/companyNameService.ts`
+
+企业名称按需补查。
+
+主要职责：
+
+- `ensureCompanyName()` 先读根 `cmax.json` 中的 `companyName`，已有值直接返回、不发请求；只有缺失时才调用 `h3yunApi.getCompanyName()` 查询一次并写回。
+- 查询失败或接口未返回名称时返回 `undefined`，不写入空值，下次构建或同步时再补查。
+- 通过 `fileService.setCompanyName()` 写入，不覆盖用户手工填写的值。企业名称注册后基本不变，不要在每次构建或同步时都请求该接口。
+
+### `src/services/appBuildService.ts`
+
+单个应用的构建实现，构建命令与向导共用。
+
+主要职责：
+
+- `buildSingleApp()` 完成一个应用的完整构建：创建/复用应用目录、取表单列表、拉取表单与代码、写 `automation.md`，最后才写入 `cmax.json` 中的应用配置（自动化失败不会留下“配置里有、目录没提交”的不一致）。
+- 单个表单失败只回调 `warning` 并保留既有配置，不影响其他表单；应用级失败（如表单列表获取异常）直接抛出，由调用方决定是否继续。
+- 应用下没有表单属于正常情况，只回调进度不记警告，因此不会被评为“部分完成”。
+- 返回构建的表单数、自动化数量和是否出现过警告，供向导展示和 Git 提交汇总。
 
 ### `src/ui/syncAllAppsForm.ts`
 
@@ -384,7 +419,7 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 - 显示总进度条和汇总结果。
 - 正常同步完成后隐藏“同步勾选应用”，只保留“关闭”；取消或异常结束时恢复按钮。
 - 面板关闭时把 `isCancelled` 置为 `true`,通知执行逻辑停止后续应用。
-- 样式复用 `buildProjectForm.ts`,保持 VSCode 主题变量一致。
+- 样式沿用构建向导页面的视觉风格（各自内联 CSS），保持 VSCode 主题变量一致。
 
 ### `src/ui/conflictDialog.ts`
 
@@ -463,7 +498,7 @@ HTTP 请求工具。
 - `H3Form`：氚云表单信息。
 - `H3FormField`：表单字段信息。
 - `CmaxConfig`：根 `cmax.json` 中的应用配置结构。
-- `CmaxWorkspaceConfig`：根 `cmax.json` 的统一工作区配置结构。
+- `CmaxWorkspaceConfig`：根 `cmax.json` 的统一工作区配置结构,根级包含 `engineCode`、`companyName`、`h3yunApiVersion`、`systemUserId`。
 - `CmaxFormEntry`：表单配置条目,包含表单编码、名称和可选的分组名称 `groupPath`。
 - `FileContentMap`：一个表单下各代码文件的内容映射。
 - `SyncScope`：同步范围,取值为 `all`、`formDesign`、`code`、`automation`、`businessRule`,用于分项同步时限定拉取与写入的文件。
@@ -476,7 +511,7 @@ HTTP 请求工具。
 
 主要文件：
 
-- `appListParser.ts`：解析应用列表响应，并根据应用编码找到目标应用。
+- `appListParser.ts`：解析应用列表响应，支持应用节点列表和站内消息列表两种来源，并根据应用编码找到目标应用。
 - `functionNodeChildrenParser.ts`：解析功能节点子节点响应。
 - `functionNodeTypes.ts`：定义功能节点相关类型。
 - `sheetDesignerParser.ts`：解析表单设计器响应，判断节点是否包含表单结构，并提取字段信息。
@@ -536,7 +571,7 @@ HTTP 请求工具。
 - 应用目录后缀默认形如 `a1a2b3c`,由 `a` 加应用编码 MD5 的前 6 位组成。
 - 表单目录后缀默认形如 `f1a2b3c`,由 `f` 加表单编码 MD5 的前 6 位组成。
 - 发生冲突时依次使用 MD5 前 7 位、前 8 位等更长前缀,直到生成唯一后缀。
-- 根目录 `cmax.json` 按 `version`、`engineCode`、`h3yunApiVersion`、`systemUserId`、`apps` 顺序记录配置;其中 `apps` 的 key 即应用目录后缀,应用对象记录应用编码、应用名称、同步时间、CMax 插件版本号、表单编码和表单名称,不再重复保存 `appSuffix`。应用目录下不再保存独立的 `cmax.json`。
+- 根目录 `cmax.json` 按 `version`、`engineCode`、`companyName`、`h3yunApiVersion`、`systemUserId`、`apps` 顺序记录配置;其中 `apps` 的 key 即应用目录后缀,应用对象记录应用编码、应用名称、同步时间、CMax 插件版本号、表单编码和表单名称,不再重复保存 `appSuffix`。应用目录下不再保存独立的 `cmax.json`。
 - 表单条目可带 `groupPath` 字符串,记录该表单在氚云应用菜单中的分组名称;没有该字段表示表单直接位于应用顶层。`forms` 中条目的书写顺序即氚云应用菜单顺序。旧配置中的数组形式会在读取时自动转换为字符串,多级数组用 `" / "` 连接。
 - 本地目录只保留“应用 → 表单”两层,氚云分组不生成目录;根目录 `README.md` 负责呈现完整的三级结构。
 - `automation.md` 可由构建、整体同步或同步自动化生成,一个表单的多个自动化记录在同一个文件里,不按自动化数量拆分文件。

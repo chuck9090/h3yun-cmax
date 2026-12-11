@@ -8,7 +8,13 @@ import {
   FileContentMap,
   SyncScope
 } from '../types';
-import { parseApplication, FunctionNodeAppListResponse } from '../parsers/appListParser';
+import {
+  parseApplication,
+  parseApplications,
+  parseApplicationsFromMessages,
+  FunctionNodeAppListResponse,
+  InternalMessageListResponse
+} from '../parsers/appListParser';
 import { parseFunctionNodes, FunctionNodeChildrenResponse } from '../parsers/functionNodeChildrenParser';
 import {
   hasFormSchema,
@@ -212,6 +218,112 @@ export class H3YunLegacyApiService {
     } catch (error) {
       throw new Error(`获取应用信息失败: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * 按应用编码确认应用是否存在。
+   *
+   * 应用列表接口可能不完整(主接口不可用时会退化为站内消息,只包含产生过消息的应用),
+   * 所以列表里查不到时,继续用功能节点接口(/v1/functionnode/children, parentCode=appCode)
+   * 直接验证:该接口能正常返回(即使没有子节点)即说明编码对应一个有效应用。
+   *
+   * @param appCode 应用编码
+   * @returns resolved 应用信息;existNoName 编码有效但拿不到应用名称;undefined 编码无效
+   */
+  async resolveApplication(
+    appCode: string
+  ): Promise<{ status: 'resolved'; application: H3Application } | { status: 'existNoName' } | undefined> {
+    const code = typeof appCode === 'string' ? appCode.trim() : '';
+    if (!code) {
+      return undefined;
+    }
+
+    try {
+      const application = await this.getApplicationFromList(code);
+      return { status: 'resolved', application };
+    } catch {
+      // 列表里没有该应用时继续用功能节点接口验证,不直接判为不存在。
+    }
+
+    try {
+      // 功能节点接口按 parentCode=应用编码查询:能正常返回即说明编码对应有效应用。
+      // 该接口不返回应用名称,不能拿编码冒充名称写入目录。
+      await this.getFunctionNodes(code);
+      return { status: 'existNoName' };
+    } catch (error) {
+      console.warn(`验证应用编码失败: ${code} - ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * 获取企业下的全部应用列表,用于构建项目时让用户多选。
+   *
+   * 优先调用应用节点列表接口;该接口失败或返回空时,
+   * 回退到站内消息列表接口,按消息中的 appCode/appName 去重提取应用。
+   * @returns 应用列表
+   */
+  async getApplications(): Promise<H3Application[]> {
+    return (await this.getApplicationsWithSource()).applications;
+  }
+
+  /**
+   * 获取应用列表,并告知列表来源。
+   * 站内消息兜底只能覆盖产生过消息的应用,调用方据此判断列表是否完整。
+   */
+  async getApplicationsWithSource(): Promise<{
+    applications: H3Application[];
+    /** list 为应用节点接口(完整),message 为站内消息兜底(可能不完整)。 */
+    source: 'list' | 'message';
+  }> {
+    let primaryError: string | undefined;
+    try {
+      const url = buildUrl('/v1/functionnode/app/list');
+      const headers = getAuthHeaders();
+      const response = await get(url, headers);
+
+      ensureSuccessfulStatus(response.statusCode, '获取应用列表');
+      const apiResponse = parseJsonResponse<FunctionNodeAppListResponse>(response);
+      const applications = parseApplications(apiResponse);
+      if (applications.length > 0) {
+        return { applications, source: 'list' };
+      }
+    } catch (error) {
+      primaryError = error instanceof Error ? error.message : String(error);
+      console.warn(`应用列表接口不可用,尝试从站内消息提取应用: ${primaryError}`);
+    }
+
+    try {
+      return { applications: await this.getApplicationsFromMessages(), source: 'message' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // 兜底也失败时把首次错误一并抛出,避免丢掉 401/403 这类真正原因。
+      throw new Error(primaryError ? `${message}（应用列表接口: ${primaryError}）` : message);
+    }
+  }
+
+  /**
+   * 通过站内消息列表接口提取应用。
+   * 该接口按消息返回,只能看到产生过消息的应用,因此仅作为兜底方案。
+   */
+  private async getApplicationsFromMessages(): Promise<H3Application[]> {
+    const url = buildUrl('/v1/toolkit/internalmessage/list');
+    const headers = {
+      ...getAuthHeaders(),
+      'Content-Type': 'application/json;charset=UTF-8'
+    };
+    // 未读消息优先;pageSize 取较大值,尽量覆盖企业下的应用。
+    const body = JSON.stringify({
+      pageIndex: 0,
+      pageSize: 100,
+      status: 0,
+      categories: [0, 1, 2, 3]
+    });
+    const response = await post(url, body, headers);
+
+    ensureSuccessfulStatus(response.statusCode, '获取应用列表');
+    const apiResponse = parseJsonResponse<InternalMessageListResponse>(response);
+    return parseApplicationsFromMessages(apiResponse);
   }
 
   /**
@@ -541,6 +653,50 @@ export class H3YunLegacyApiService {
     listViewCodeCache.set(formCode, listViewCode);
 
     return listViewCode;
+  }
+
+  /**
+   * 查询当前企业引擎对应的企业名称。
+   * 同步产物只保留应用和表单信息,企业名称需要单独从系统集成接口获取,
+   * 用于在 cmax.json 和 README.md 中标识这批代码属于哪个客户。
+   * @returns 企业名称,查询失败返回空字符串
+   */
+  async getCompanyName(): Promise<string> {
+    try {
+      const url = buildUrl('/Console/Systemintergration/OnAction');
+      const headers = {
+        ...getAuthHeaders(),
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      };
+      const postData = JSON.stringify({
+        ActionName: 'GetCompanyDevelopmentInfo'
+      });
+      const body = `PostData=${encodeURIComponent(postData)}`;
+      const response = await post(url, body, headers);
+
+      ensureSuccessfulStatus(response.statusCode, '获取企业名称');
+      const result = parseJsonResponse<{
+        Successful?: boolean;
+        successful?: boolean;
+        ErrorMessage?: string | null;
+        errorMessage?: string | null;
+        ReturnData?: { CompanyName?: string | null; companyName?: string | null };
+        returnData?: { CompanyName?: string | null; companyName?: string | null };
+      }>(response);
+
+      if (result.Successful === false || result.successful === false) {
+        console.warn(`获取企业名称失败: ${result.ErrorMessage || result.errorMessage || '接口返回失败'}`);
+        return '';
+      }
+
+      const returnData = result.ReturnData || result.returnData;
+      const companyName = returnData?.CompanyName || returnData?.companyName || '';
+      return typeof companyName === 'string' ? companyName.trim() : '';
+    } catch (error) {
+      console.warn(`获取企业名称失败: ${error instanceof Error ? error.message : String(error)}`);
+      return '';
+    }
   }
 
   /**

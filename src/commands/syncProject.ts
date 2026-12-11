@@ -7,12 +7,12 @@ import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, SyncSco
 import { collectAllFieldLabels } from '../services/fieldLabelService';
 import { writeAutomationFiles } from '../services/automationSync';
 import { writeBusinessRuleFiles } from '../services/businessRuleSync';
+import { ensureCompanyName } from '../services/companyNameService';
 import { buildFolderName, CODE_FOLDER_NAME, folderExists, listSubfolders } from '../utils/folderUtils';
 import { mapWithConcurrency } from '../utils/promiseUtils';
 import { FORM_REQUEST_CONCURRENCY, BUSINESS_RULE_REQUEST_BATCH_SIZE } from '../constants/concurrency';
 import { hasFileConflict, generateDiffReport } from '../utils/diffUtils';
 import { showDiffPreview } from '../ui/diffPreview';
-import { showBuildProjectForm } from '../ui/buildProjectForm';
 import { promptForUpdateGuide } from '../ui/updateGuide';
 import { 
   showBatchConflictDialog, 
@@ -57,19 +57,21 @@ export interface SyncProjectRunOptions {
   onWarning?: (message: string) => void;
 }
 
-async function promptForTokenWithProjectInfo(config: CmaxConfig, workspaceConfig: CmaxWorkspaceConfig, message: string): Promise<string | undefined> {
-  const input = await showBuildProjectForm({
+/**
+ * 提示用户重新输入 h3_token。
+ * Token 失效时不需要重新输入应用编码和引擎编码,直接用原生输入框更轻量。
+ */
+async function promptForTokenWithProjectInfo(message: string): Promise<string | undefined> {
+  const token = await vscode.window.showInputBox({
     title: '重新输入 h3_token',
-    description: message,
-    submitLabel: '继续同步',
-    appCode: config.appCode,
-    engineCode: workspaceConfig.engineCode,
-    apiVersion: workspaceConfig.h3yunApiVersion,
-    appCodeReadonly: true,
-    engineCodeReadonly: true
+    prompt: message,
+    placeHolder: '从浏览器 Cookie 中复制的 h3_token 值',
+    password: true,
+    ignoreFocusOut: true,
+    validateInput: (value) => value.trim() ? null : 'Token 不能为空'
   });
 
-  return input?.h3Token;
+  return token?.trim() || undefined;
 }
 
 /**
@@ -228,8 +230,6 @@ async function fetchBusinessRulesWithTokenRetry(
     throw new SyncCancelledError('已取消同步', true);
   }
   const newToken = await promptForTokenWithProjectInfo(
-    config,
-    workspaceConfig,
     'Token 已失效,请重新输入 h3_token 后继续同步业务规则'
   );
   if (!newToken) {
@@ -285,8 +285,6 @@ async function fetchAutomationsWithTokenRetry(
       throw new SyncCancelledError('已取消同步', true);
     }
     const newToken = await promptForTokenWithProjectInfo(
-      config,
-      workspaceConfig,
       'Token 已失效,请重新输入 h3_token 后继续同步'
     );
     if (!newToken) {
@@ -588,8 +586,6 @@ export async function handleSyncProject(
       '“氚云代码”目录下没有可用的 .h3token 文件，可能仍在使用旧版目录方案。请查看更新指南，并重新构建一次项目。'
     );
     const token = await promptForTokenWithProjectInfo(
-      config,
-      workspaceConfig,
       `当前项目缺少可用的 .h3token 文件,请重新输入 Token。\n\n${error instanceof Error ? error.message : String(error)}`
     );
 
@@ -610,6 +606,10 @@ export async function handleSyncProject(
   throwIfCancelled();
   h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
   h3yunApi.setToken(h3Token, engineCode);
+
+  // 企业名称注册后基本不变：根配置已有值时直接复用，只有缺失才查询接口。
+  // 同步时根 cmax.json 已存在，补查不会产生额外配置；查询失败保持缺失，不影响同步。
+  await ensureCompanyName(codeFolderPath);
 
   try {
     appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
@@ -736,7 +736,7 @@ export async function handleSyncProject(
           if (errorMsg.includes('401') || errorMsg.includes('认证') || errorMsg.includes('token') || errorMsg.includes('Token')) {
             throwIfCancelled();
             // 提示用户重新输入 Token
-            const newToken = await promptForTokenWithProjectInfo(config, workspaceConfig, 'Token 已失效,请重新输入 h3_token 后继续同步');
+            const newToken = await promptForTokenWithProjectInfo('Token 已失效,请重新输入 h3_token 后继续同步');
             
             if (!newToken) {
               throw new SyncCancelledError('已取消同步', true);

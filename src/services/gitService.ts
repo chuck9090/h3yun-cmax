@@ -9,16 +9,24 @@ const execFileAsync = promisify(execFile);
  * Git 操作服务类
  */
 export class GitService {
-  async hasRepository(repositoryPath: string): Promise<boolean> {
+  /**
+   * 判断目标目录是否已经是 Git 仓库根目录。
+   * @returns 'own' 自身是仓库根；'parent' 位于其他仓库内；'none' 不在任何仓库内。
+   */
+  async getRepositoryState(repositoryPath: string): Promise<'own' | 'parent' | 'none'> {
     try {
       const { stdout } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
         cwd: repositoryPath,
         maxBuffer: 1024 * 1024
       });
-      return path.resolve(stdout.trim()) === path.resolve(repositoryPath);
+      return path.resolve(stdout.trim()) === path.resolve(repositoryPath) ? 'own' : 'parent';
     } catch {
-      return false;
+      return 'none';
     }
+  }
+
+  async hasRepository(repositoryPath: string): Promise<boolean> {
+    return (await this.getRepositoryState(repositoryPath)) === 'own';
   }
   private getRelativePath(repositoryPath: string, targetFolderPath?: string): string {
     const target = targetFolderPath
@@ -84,7 +92,15 @@ export class GitService {
     commitMessage: string,
     targetFolderPath?: string
   ): Promise<void> {
-    if (!(await this.hasRepository(repositoryPath))) {
+    const repositoryState = await this.getRepositoryState(repositoryPath);
+    // 位于其他 Git 仓库内时不要 git init 出嵌套仓库。
+    if (repositoryState === 'parent') {
+      throw new Error(
+        '“氚云代码”目录位于其他 Git 仓库内，为避免产生嵌套仓库已跳过提交。\n'
+        + '请把“氚云代码”目录单独作为一个仓库，或在该上级仓库中手动提交。'
+      );
+    }
+    if (repositoryState === 'none') {
       await this.runGit(['init'], repositoryPath);
     }
     await this.ensureNoUnrelatedStagedChanges(repositoryPath, targetFolderPath);
@@ -96,6 +112,75 @@ export class GitService {
     const addPaths = candidatePaths.filter((item) => (
       item === '.' || fs.existsSync(path.join(repositoryPath, item))
     ));
+    await this.runGit(['add', '--', ...addPaths], repositoryPath);
+    await this.runGit(['commit', '-m', commitMessage], repositoryPath);
+  }
+
+  /**
+   * 初始化 Git 仓库并提交指定路径（可以是多个应用目录）。
+   *
+   * 与 initAndCommit 的区别是接受多个目标目录,用于“从氚云构建”一次勾选多个应用的场景。
+   * 根目录的 .gitignore、cmax.json、README.md 会一并纳入,但不暂存其他应用目录。
+   * @param repositoryPath 仓库根目录
+   * @param commitMessage 提交信息
+   * @param targetFolderPaths 本次要提交的应用目录
+   */
+  async commitPaths(
+    repositoryPath: string,
+    commitMessage: string,
+    targetFolderPaths: string[]
+  ): Promise<void> {
+    const repositoryState = await this.getRepositoryState(repositoryPath);
+    // 目录位于其他 Git 仓库内时不要凭空 git init 出嵌套仓库,直接提示用户。
+    if (repositoryState === 'parent') {
+      throw new Error(
+        '“氚云代码”目录位于其他 Git 仓库内，为避免产生嵌套仓库已跳过提交。\n'
+        + '请把“氚云代码”目录单独作为一个仓库，或在该上级仓库中手动提交。'
+      );
+    }
+    if (repositoryState === 'none') {
+      await this.runGit(['init'], repositoryPath);
+    }
+
+    const targets = targetFolderPaths
+      .map((folderPath) => this.getRelativePath(repositoryPath, folderPath))
+      .filter((target) => target && target !== '.');
+    const allowedPaths = new Set([
+      '.gitignore',
+      'cmax.json',
+      'README.md',
+      ...targets
+    ]);
+
+    const { stdout } = await execFileAsync(
+      'git',
+      ['diff', '--cached', '--name-only'],
+      { cwd: repositoryPath, maxBuffer: 1024 * 1024 * 10 }
+    );
+    const unrelatedPaths = stdout
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .filter((item) => {
+        const normalized = item.replace(/\\/g, '/');
+        return !Array.from(allowedPaths).some((allowed) => (
+          normalized === allowed || (allowed !== '.gitignore' && normalized.startsWith(`${allowed}/`))
+        ));
+      });
+    if (unrelatedPaths.length > 0) {
+      throw new Error(
+        `检测到其他路径已有暂存变更,为避免误提交已停止本次 Git 提交:\n${unrelatedPaths.join('\n')}\n`
+        + '可先执行 git restore --staged <路径> 取消暂存后重试。'
+      );
+    }
+
+    // README.md 等文件由插件生成,写入失败时不应阻塞 Git 提交。
+    const addPaths = Array.from(allowedPaths).filter((item) => (
+      item !== '.' && fs.existsSync(path.join(repositoryPath, item))
+    ));
+    if (addPaths.length === 0) {
+      return;
+    }
     await this.runGit(['add', '--', ...addPaths], repositoryPath);
     await this.runGit(['commit', '-m', commitMessage], repositoryPath);
   }
