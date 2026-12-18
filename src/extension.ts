@@ -4,6 +4,7 @@ import { handleSyncProject } from './commands/syncProject';
 import { handleSyncAllApps } from './commands/syncAllApps';
 import { handleSyncAutomation } from './commands/syncAutomation';
 import { handleSyncBusinessRule } from './commands/syncBusinessRule';
+import { handleSyncWorkflow } from './commands/syncWorkflow';
 import { handleUpdateProjectToken } from './commands/updateProjectToken';
 import { handleQueryFormName } from './commands/queryFormName';
 import { fileService } from './services/fileService';
@@ -122,6 +123,20 @@ export function activate(context: vscode.ExtensionContext) {
     }
   );
 
+  const syncWorkflowCommand = vscode.commands.registerCommand(
+    'h3yun-cmax.syncWorkflow',
+    async (uri?: vscode.Uri) => {
+      try {
+        await handleSyncWorkflow(uri);
+      } catch (error) {
+        console.error('同步流程设计命令执行失败:', error);
+        vscode.window.showErrorMessage(
+          `同步流程设计失败: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  );
+
   const updateProjectTokenCommand = vscode.commands.registerCommand(
     'h3yun-cmax.updateProjectToken',
     async (uri?: vscode.Uri) => {
@@ -151,6 +166,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(syncCodeCommand);
   context.subscriptions.push(syncAutomationCommand);
   context.subscriptions.push(syncBusinessRuleCommand);
+  context.subscriptions.push(syncWorkflowCommand);
   context.subscriptions.push(updateProjectTokenCommand);
   context.subscriptions.push(queryFormNameCommand);
 }

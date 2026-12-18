@@ -93,6 +93,10 @@ class H3YunApiFacade {
     return this.service.getBusinessRules(formCode);
   }
 
+  getWorkflow(formCode: string, formName?: string, fieldLabelMap?: FieldLabelIndex) {
+    return this.service.getWorkflow(formCode, formName, fieldLabelMap);
+  }
+
   getSystemUserId() {
     return this.service.getSystemUserId();
   }

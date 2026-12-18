@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { getPanelIconPath } from './panelIcon';
 
 /**
  * 构建向导中每个应用的状态。
@@ -121,6 +122,8 @@ export function showBuildWizard(options: BuildWizardFormOptions): Promise<BuildW
         retainContextWhenHidden: true
       }
     );
+
+    panel.iconPath = getPanelIconPath();
 
     let isDisposed = false;
     let isQuerying = false;
@@ -291,6 +294,7 @@ export function showBuildWizard(options: BuildWizardFormOptions): Promise<BuildW
             vscode.ViewColumn.Beside,
             { enableScripts: true }
           );
+          guidePanel.iconPath = getPanelIconPath();
           guidePanel.webview.html = parameterGuideHtml;
           break;
         }
@@ -1105,7 +1109,7 @@ function getWebviewContent(options: BuildWizardFormOptions): string {
             const input = document.createElement('input');
             input.type = 'text';
             input.className = 'form-input manual-code-input';
-            input.placeholder = '填写应用编码，例如 D290629ax5rxj7izzec61nsqzkq';
+            input.placeholder = '填写应用编码，例如 APP_CODE';
             input.spellcheck = false;
             input.autocomplete = 'off';
             input.value = value || '';

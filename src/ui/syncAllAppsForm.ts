@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { getPanelIconPath } from './panelIcon';
 
 /**
  * 批量同步 Webview 中展示的应用。
@@ -98,6 +99,7 @@ export function showSyncAllAppsForm(options: SyncAllAppsFormOptions): Promise<vo
       }
     };
 
+    panel.iconPath = getPanelIconPath();
     panel.webview.html = getWebviewContent(options.apps);
 
     panel.webview.onDidReceiveMessage(async (message) => {

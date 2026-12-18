@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { DiffReport } from '../utils/diffUtils';
 import { ConflictResolution } from './conflictDialog';
+import { getPanelIconPath } from './panelIcon';
 
 interface DiffLine {
   localLineNumber: number | null;
@@ -370,6 +371,7 @@ export function showDiffPreview(options: DiffPreviewOptions): Promise<ConflictRe
 
     let resolved = false;
 
+    panel.iconPath = getPanelIconPath();
     panel.webview.html = getWebviewHtml(options, getNonce());
 
     panel.webview.onDidReceiveMessage((message) => {

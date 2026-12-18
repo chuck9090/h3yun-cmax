@@ -9,16 +9,17 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 插件主要提供以下命令：
 
 - `h3yun-cmax.buildProject`：从氚云构建本地项目。填写 engineCode 和 Token 后可查询企业下的全部应用，勾选多个应用后批量构建；应用重名或数量超过 20 个时自动改为填写应用编码。
-- `h3yun-cmax.syncProject`：从氚云同步已有本地项目，同步表单设计、代码与自动化。
+- `h3yun-cmax.syncProject`：从氚云同步已有本地项目，同步表单设计、代码、自动化与流程设计。
 - `h3yun-cmax.syncAllApps`：打开批量同步 Webview，勾选多个应用后逐个执行完整同步。
 - `h3yun-cmax.syncFormDesign`：分项同步，仅同步表单设计（`fields.md`）。
 - `h3yun-cmax.syncCode`：分项同步，仅同步表单与列表的前后端代码。
 - `h3yun-cmax.syncAutomation`：分项同步，仅同步自动化配置（`automation.md`）。
 - `h3yun-cmax.syncBusinessRule`：分项同步，仅同步业务规则（`business-rule.md`）。业务规则仅老版本氚云支持，新版氚云已禁用，因此不包含在“从氚云构建”和“从氚云同步”中。
+- `h3yun-cmax.syncWorkflow`：分项同步，仅同步流程设计（`workflow.md`）。
 - `h3yun-cmax.updateProjectToken`：更新“氚云代码”目录共用的 Token。
 - `h3yun-cmax.queryFormName`：根据表单或子表编码查询所属表单名称。
 
-其中 `h3yun-cmax.syncFormDesign`、`h3yun-cmax.syncCode`、`h3yun-cmax.syncAutomation`、`h3yun-cmax.syncBusinessRule` 四项通过 `contributes.submenus` 组合为“从氚云分项同步”子菜单，在资源管理器选中文件夹时可用（右键菜单与命令面板均会显示）。`h3yun-cmax.syncAllApps` 在右键菜单和命令面板中均可用，右键菜单显示为“从氚云批量同步”。
+其中 `h3yun-cmax.syncFormDesign`、`h3yun-cmax.syncCode`、`h3yun-cmax.syncAutomation`、`h3yun-cmax.syncWorkflow`、`h3yun-cmax.syncBusinessRule` 五项通过 `contributes.submenus` 组合为“从氚云分项同步”子菜单，在资源管理器选中文件夹时可用（右键菜单与命令面板均会显示）。`h3yun-cmax.syncAllApps` 在右键菜单和命令面板中均可用，右键菜单显示为“从氚云批量同步”。
 
 运行入口由 `package.json` 指向编译后的 `dist/extension.js`。源码位于 `src/`，通过 Webpack 打包到 `dist/`。
 
@@ -55,7 +56,7 @@ h3yun-cmax/
 - 注册 `从氚云构建项目` 命令。
 - 注册 `从氚云同步` 命令。
 - 注册 `从氚云批量同步` 命令,打开批量同步 Webview。
-- 注册 `从氚云分项同步` 子菜单下的 `同步表单设计`、`同步代码`、`同步自动化`、`同步业务规则` 命令,分别以 `formDesign`、`code`、`automation`、`businessRule` 范围调用同一个同步处理器。
+- 注册 `从氚云分项同步` 子菜单下的 `同步表单设计`、`同步代码`、`同步自动化`、`同步流程设计`、`同步业务规则` 命令,分别以 `formDesign`、`code`、`automation`、`workflow`、`businessRule` 范围调用同一个同步处理器。
 - 将命令订阅加入 VSCode 扩展上下文。
 - 捕获命令执行异常并通过 VSCode 消息提示用户。
 
@@ -69,7 +70,7 @@ h3yun-cmax/
 2. `listApps` 回调调用 `h3yunApi.getApplications()` 拉取企业下全部应用，按 `cmax.json` 已有配置标记为“新应用”或“已构建（附带表单数）”。多选列表中**默认全部不勾选**，由用户逐个勾选，避免误同步整个企业的应用。
 3. 向导判断展示哪种选择方式：**应用名称有重名**（`forceManualOnDuplicate`，默认开启）或**应用数量超过 `maxMultiSelectApps`**（默认 20）时，不展示多选列表，改为让用户逐行填写应用编码——因为重名时无法靠名称区分应用，应用过多时多选容易勾错且一次构建量过大；只有两者都不满足时才展示多选列表，列表**默认全部不勾选**。
 4. 第二步勾选应用或填写编码后点“构建勾选应用”（手工模式下按钮为“构建指定应用”），所有目标应用按列表/填写顺序逐个串行构建。手工模式为“每行一个编码”的输入框（带序号、可增删行），编码会与第一步查询到的应用列表即时比对（忽略空格和换行），未匹配或重复的行标红提示；**每一行都必须填写**，否则提示第几行为空。结果展示区独立于选择区，两种模式都能看到每个应用的进度和日志；构建开始后第一步会自动收起，只保留进度和“关闭”按钮。
-5. 每个应用复用 `buildSingleApp()`：创建/复用应用目录 → 获取表单列表 → 拉取表单与代码 → 写自动化 → 更新根 `cmax.json` 中该应用的配置。
+5. 每个应用复用 `buildSingleApp()`：创建/复用应用目录 → 获取表单列表 → 拉取表单与代码 → 写 `automation.md` 与 `workflow.md` → 更新根 `cmax.json` 中该应用的配置。
 6. 全部结束后重写根 `README.md`、保存 `.h3token` 与 `.gitignore`，并询问是否统一提交一次 Git（提交信息形如 `添加A、B应用`，通过 `gitService.commitPaths()` 一次暂存多个应用目录）。
 
 单个应用内的流程要点：
@@ -91,13 +92,13 @@ h3yun-cmax/
 
 主文件：`src/commands/syncProject.ts`
 
-“从氚云同步”与“从氚云分项同步”下的四个子项共用同一个处理器：子项对应的命令入口 `syncFormDesign`、`syncCode`、`syncAutomation`、`syncBusinessRule` 只是分别以 `formDesign`、`code`、`automation`、`businessRule` 调用 `handleSyncProject`，命令注册见 `src/extension.ts`。
+“从氚云同步”与“从氚云分项同步”下的五个子项共用同一个处理器：子项对应的命令入口 `syncFormDesign`、`syncCode`、`syncAutomation`、`syncWorkflow`、`syncBusinessRule` 只是分别以 `formDesign`、`code`、`automation`、`workflow`、`businessRule` 调用 `handleSyncProject`，命令注册见 `src/extension.ts`。
 
 “从氚云批量同步”（`src/commands/syncAllApps.ts` + `src/ui/syncAllAppsForm.ts`）复用同一个 `handleSyncProject`，通过第三个参数传入 `codeFolderPath`、`appSuffix`、`isCancelled` 和进度回调：Webview 勾选应用后逐个串行调用，应用内部仍使用原有并发控制；Webview 关闭后 `isCancelled` 变为 `true`，同步在下一个 `throwIfCancelled()` 检查点抛出 `SyncCancelledError` 并停止后续应用。只有 Webview 关闭或取消 Token/引擎编码等批次共享前置条件才会中止整个批次；关闭冲突对话框等应用内取消只把当前应用标记为已取消并继续下一个应用。批量模式不显示右下角进度通知，进度和应用级提示通过回调写回 Webview；Token/引擎编码输入和冲突选择仍使用 VS Code 原生界面。
 
-`handleSyncProject(uri?, scope?, options?)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码与自动化）、`formDesign`（仅 `fields.md`）、`code`（仅 4 个前后端代码文件）、`automation`（仅 `automation.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。`options` 用于批量同步和外部取消，见上文“从氚云批量同步”说明。
+`handleSyncProject(uri?, scope?, options?)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码、自动化与流程设计）、`formDesign`（仅 `fields.md`）、`code`（仅 4 个前后端代码文件）、`automation`（仅 `automation.md`）、`workflow`（仅 `workflow.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`workflow`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。`options` 用于批量同步和外部取消，见上文“从氚云批量同步”说明。
 
-整体同步的自动化配置通过独立接口获取,直接覆盖各表单目录下的 `automation.md`,不参与代码文件冲突确认。业务规则仅老版本氚云支持,新版氚云已禁用,因此只存在于 `businessRule` 分项范围,`all` 范围不处理它。同步流程不再按应用单独弹出 Git commit 信息或自动提交,因为整个“氚云代码”目录由系统统一管理 Git；只有“从氚云构建”继续保留构建提交确认。
+整体同步的自动化配置通过独立接口获取,直接覆盖各表单目录下的 `automation.md`,不参与代码文件冲突确认。整体同步还会按表单逐个拉取流程设计并覆盖 `workflow.md`,同样不参与冲突确认。业务规则仅老版本氚云支持,新版氚云已禁用,因此只存在于 `businessRule` 分项范围,`all` 范围不处理它。同步流程不再按应用单独弹出 Git commit 信息或自动提交,因为整个“氚云代码”目录由系统统一管理 Git；只有“从氚云构建”继续保留构建提交确认。
 
 `automation` 范围在主流程前置步骤之后、`getForms()` **之前**插入一个独立分支并直接返回。原因：
 
@@ -108,10 +109,12 @@ h3yun-cmax/
 
 `businessRule` 范围同样在 `getForms()` 之前插入独立分支并直接返回。业务规则接口 `/Console/FormulaEventHandler/OnAction` 按表单返回，请求参数只需要表单编码，因此该分支直接遍历 `cmax.json` 中当前应用的表单映射，为每个本地已同步表单请求一次，不拉取表单列表，也不发 LoadForm。请求按批发送：每批最多 10 个并发（`BUSINESS_RULE_REQUEST_BATCH_SIZE`），一批全部完成后才发下一批，避免表单较多的应用瞬间压垮接口。业务规则仅老版本氚云支持；新版氚云已禁用该功能，故不纳入构建与整体同步。单个表单请求失败不会中断本次同步：失败表单不写入 `business-rule.md`，其本地旧文件保持原样，并在结果提示中列出失败表单。Token 失效时重新输入后只重试失败的表单。
 
-范围还决定是否处理“应用下表单增减”（`handlesStructure = scope !== 'code' && scope !== 'automation' && scope !== 'businessRule'`）：
+`workflow` 范围与 `businessRule` 结构相同，也在 `getForms()` 之前插入独立分支并直接返回：流程设计接口 `/Console/WorkflowDesigner/OnAction` 按表单返回，只需表单编码，因此直接遍历 `cmax.json` 中当前应用的表单映射逐个请求，同样每批最多 10 个表单（每个表单会先后发 `GetMenuInfo` 与 `Init` 两次请求，单批在途请求最多 20 个；从未开启流程或已关闭流程时只发 `GetMenuInfo` 一次）。判断流程是否开启不能只看 `Init`：设计器点“关闭流程”后，该接口仍会返回关闭前的完整 `WorkflowTemplate`。`getWorkflow()` 因此先发一次同接口的 `GetMenuInfo`：`ReturnData.IsNeedStartWF` 为 `true` 表示流程已关闭，`Successful=false` + “流程节点不存在”表示该表单从未配置过流程，两者都直接按“无流程”返回，不再请求 `Init`；只有确认开启时才继续请求 `Init` 并解析模板。未开启流程的表单写入内容只有「未开启」的 `workflow.md`；单个表单请求失败时保留其本地旧文件，并在结果提示中列出失败表单。Token 失效时重新输入后只重试失败的表单。整体同步在写入表单文件前按表单列表一次性拉取流程设计，失败同样只告警不中断；远端没有表单时不拉取流程设计。
+
+范围还决定是否处理“应用下表单增减”（`handlesStructure = scope !== 'code' && scope !== 'automation' && scope !== 'businessRule' && scope !== 'workflow'`）：
 
 - `all`、`formDesign`：按最新表单列表新建表单目录、重命名改名表单目录、清理已删除表单目录，并把最新表单列表写回 `cmax.json`。
-- `code`、`automation`、`businessRule`：只处理本地已有表单目录。氚云侧新增的表单、以及 `cmax.json` 有记录但本地目录已不存在的表单都跳过并计入“跳过”数量；不重命名、不删除任何目录。
+- `code`、`automation`、`workflow`、`businessRule`：只处理本地已有表单目录。氚云侧新增的表单、以及 `cmax.json` 有记录但本地目录已不存在的表单都跳过；不重命名、不删除任何目录。`workflow` 与 `businessRule` 分项在请求前已按本地目录过滤，因此“跳过本地未同步的表单”通常为 0，非 0 一般来自写盘失败。
 
 `automation` 范围在该分支内拉取应用下全部自动化后，直接按表单写入 `automation.md`，不涉及字段表与代码的拉取和冲突检测。
 
@@ -121,16 +124,16 @@ h3yun-cmax/
 2. 检查“氚云代码”目录下是否存在根 `cmax.json`,并从应用目录后缀定位当前应用配置。
 3. 读取根 `cmax.json` 中的共享配置和当前应用配置,并根据根级 `h3yunApiVersion` 选择氚云接口版本。
 4. 根级 `engineCode` 缺失时提示用户补充并写回根 `cmax.json`;Token 缺失或失效时提示用户重新输入。
-5. 拉取氚云最新应用名和表单列表（`automation`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。
+5. 拉取氚云最新应用名和表单列表（`automation`、`workflow`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。
 6. 同步应用文件夹名；处理结构的范围还会同步表单文件夹名。
-7. 整体同步先调用自动化接口确认远端自动化配置可用；自动化请求失败时在写入表单文件前终止本次同步，避免形成部分同步结果。分项 `automation` 仍在获取表单列表前单独调用该接口。`businessRule` 不获取表单列表，直接按本地已有表单目录逐批请求业务规则。
+7. 整体同步先调用自动化接口确认远端自动化配置可用；自动化请求失败时在写入表单文件前终止本次同步，避免形成部分同步结果。同时按表单列表拉取流程设计。分项 `automation` 仍在获取表单列表前单独调用该接口；`workflow` 不获取表单列表，直接按本地已有表单目录逐批请求流程设计；`businessRule` 同理，直接按本地已有表单目录逐批请求业务规则。
 8. 按 `scope` 获取远端表单设计或代码（`getFormCodes`），不请求范围外的接口；返回值按固定键顺序构造。
 9. 检测本次范围内本地文件与远端文件是否存在差异。
 10. 出现冲突时提供批量处理或差异预览。
 11. 写入用户确认后的远端内容。
-12. 整体同步在远端没有表单时仍处理自动化配置，然后清理本地旧表单目录和其中的 `automation.md`；处理结构的其他范围会清理已删除表单目录，并更新根 `cmax.json` 中当前应用的同步时间和表单结构；`code`、`businessRule` 范围只刷新同步时间，表单映射保持原样。
+12. 整体同步在远端没有表单时只处理自动化配置（表单为空时不拉取流程设计），然后清理本地旧表单目录和其中的 `automation.md`、`workflow.md`；处理结构的其他范围会清理已删除表单目录，并更新根 `cmax.json` 中当前应用的同步时间和表单结构；`code`、`workflow`、`businessRule` 范围只刷新同步时间，表单映射保持原样。
 13. 保存节点获取失败报告。
-14. 根据最新 `cmax.json` 重写“氚云代码”根目录的 `README.md`；`automation`、`businessRule` 分支在获取表单列表前已返回，不会重写该文件。
+14. 根据最新 `cmax.json` 重写“氚云代码”根目录的 `README.md`；`automation`、`workflow`、`businessRule` 分支在获取表单列表前已返回，不会重写该文件。
 15. 同步完成后保留整个“氚云代码”目录的文件变更,不按应用弹出 commit 信息或自动提交,由系统统一执行 Git 管理。
 
 同步命令需要特别注意本地修改保护，不能无提示覆盖用户本地编辑。
@@ -263,6 +266,7 @@ src/services/h3yunApi.ts
 - 按同步范围获取内容: `getFormCodes(formCode, scope)` 只请求范围内需要的接口,`getFormAllCodes()` 等价于 `scope = 'all'`。
 - 获取应用下全部自动化: `getAutomations(appCode, fieldLabelIndex)` 调用 `/Automatic/OnAction` 的 `LoadTriggersByAppCode`,一次取回该应用下所有表单的自动化。
 - 获取单个表单的业务规则: `getBusinessRules(formCode)` 调用 `/Console/FormulaEventHandler/OnAction` 的 `LoadFormulaEventHandlers`,由 `businessRuleParser` 解析为 `BusinessRule[]`。
+- 获取单个表单的流程设计: `getWorkflow(formCode, formName, fieldLabelMap)` 先调用同一接口的 `GetMenuInfo`（`ReturnData.IsNeedStartWF` 为 `true` 表示流程已关闭，或 `Successful=false` + “流程节点不存在”表示从未配置流程，都直接返回 `null`），确认已开启后再调用 `Init`，由 `workflowParser` 解析为 `FormWorkflow`。
 - 查询企业名称: `getCompanyName()` 调用 `/Console/Systemintergration/OnAction` 的 `GetCompanyDevelopmentInfo`,返回 `ReturnData.CompanyName`,失败时返回空字符串。
 - 在远端代码为空时使用 `default-code/` 中的默认模板。
 - 记录部分节点请求失败信息，供构建或同步后生成报告。
@@ -306,6 +310,38 @@ src/services/h3yunApi.ts
 - 自动化配置直接覆盖写入，不参与代码冲突确认。
 - 没有自动化的本地表单写入内容为“无”的文件，避免残留已删除的自动化。
 - 接口未返回自动化记录、但本地仍存在的表单也会被清理为“无”。
+
+### `src/services/workflowReport.ts`
+
+`workflow.md` 生成器，负责把解析后的流程设计渲染成便于人工和 AI 阅读的 Markdown。
+
+主要职责：
+
+- 一个表单生成一份 `workflow.md`，该表单的流程节点与连线都写在同一个文件里。
+- 文件头输出表单名称、编码、流程版本、节点数量和阅读约定，不输出同步时间。
+- 全文只有两节：**流程走向**（Mermaid 流程图）与**节点一览**（补充表格）。早期版本还有流程概览、节点详情、流转条件与分支、连线清单，实测其中约 70% 内容与流程图重复，保留只会拉长篇幅，因此已移除；原文独有的信息（节点流转规则、通知发起人、处理时限）并入节点一览的「出口与通知」列。
+- 流程走向用 Mermaid `flowchart TD` 表达，是正文第一节：节点形状按类型区分（圆角=开始、方框=经办、菱形=审批、斜角=抄送、双框=子流程、旗形=汇合点、六边形=结束），**节点内依次是名称、节点编码、节点类型**（名称与类型同名时只显示一次），连线标签是分支名称与流转条件。**线型与氚云设计器一致：无条件流转用实线 `-->`，带条件的流转（自定义条件与 else 条件）用虚线 `-.->`**，由 `WorkflowRule.isConditional` 决定。因为只是逐条输出连线，不做深度遍历，所以环形流程与多分支汇合都不会无限展开或重复。
+- 节点内必须带节点编码（`Activity3` 这类）：设计器允许重名，实测有流程存在 3 个都叫“审批节点”的节点，图中同形无法区分；读文档的 AI 也需要编码才能在流程图与节点一览之间建立映射，不必靠名称猜。编码与名称相同时不重复输出。
+- 发起节点的类型文字单独显示为“发起节点”：接口的 `FillSheet` 同时包含发起节点与中途手工节点，直接用“经办节点”会和设计器里的节点名（例如叫“发起节点”）组成看起来重复的标签。名称与类型同名时只显示一次，所以原名“发起节点”的节点只有一个标签，原名“待申请”的节点显示为“待申请 / 发起节点”。
+- Mermaid 标签必须转义：`&`、`<`、`>` 转成 HTML 实体，`"` 转成 `'`，`|` 转成 `/`，换行转空格。否则公式里的 `!= ""`、`{字段} > 100` 会截断语句；节点 ID 用 `n0`、`n1` 这类短标识，不直接用节点编码，避免编码里的特殊字符破坏语法。
+- 节点一览表作为走向图的补充，按流程顺序（从发起节点沿连线做广度优先）列出节点编码、名称、类型、参与人、操作与「出口与通知」；开始节点单独提到最前，连线覆盖不到的孤立节点排在最后。
+- 「出口与通知」列按设计器「节点流转规则」的文案呈现：`FinishExit`、`ApproveExit`、`DisapproveExit` 的值是人数时输出“有 N 人提交/同意时进入下一节点”，是百分比（如 `100%`）时输出“有 N% 同意时进入下一节点”，是数据项名称时输出“同意条件为 … 时”；纯数字表示按人数、带 `%` 表示按百分比，同一节点的同意与不同意可以分别采用不同方式（实测常见“审批通过 100%；审批不通过 1”）。`DisapproveExitType` 同时兼容枚举名（Start/Previous/Any/Cancel）与 0～3 序号（模板接口实测返回数字，1 对应“前一个经办节点”），与 `DisapproveExitActivityCode` 一起翻译为“驳回到第一个经办节点 / 前一个经办节点 / 指定节点（附节点名称）/ 直接否决流程且不再流转”；`NotifyOriginator` 与 `AllowedTime` 分别输出“通知发起人”和“时限 N”。出口与操作按节点类型取值：审批节点取同意/不同意出口，经办与子流程节点取完成出口，开始/结束/汇合点/抄送节点不输出出口与操作，避免接口默认值（如经办节点的 `ApproveExit=100%`、结束节点的“提交”）造成误导。空值不输出，否决后节点设置缺失时明确标注接口未返回。
+- 发起节点标注：开始节点的直接下游节点在名称后补「（发起节点）」，名称保留设计器原始值（实测有一个流程叫“待申请”）。**不能用 `IsFirstActivity` 判断**——实测 46 个真实流程该字段全为 false 甚至缺失，`FirstActivityCode` 也是空串，只能按 `开始 → 节点` 的连线拓扑识别（`findFirstActivityCodes`）。名称本身已是“发起节点”时不再重复追加。
+- 子流程节点额外输出“目标流程表单”（`SchemaCode`）与“流转方式”（`Sync` 为真表示子流程结束后才继续，为 `null` 时说明接口未返回、无法判断）。
+- 参与人按设计器“审批人”的五种来源呈现（部门、人员、角色、人员部门控件、通过函数查找）；函数参数递归展开，例如 `RECURSIVEMANAGERSOF(u(...),2)` 显示为“逐层经理函数（人员 …, 层级 2）”。
+- 未开启流程的表单也会生成文件，内容只有「未开启」。
+
+### `src/services/workflowSync.ts`
+
+`workflow.md` 写入器。
+
+主要职责：
+
+- 按表单编码从 `cmax.json` 找到对应后缀，再按后缀定位真实表单目录，避免表单改名后写错位置。
+- 只写本次请求成功的表单；请求失败的表单不出现在结果映射中，其本地旧文件保持不变。
+- 未开启流程的本地表单写入内容为「未开启」的文件，避免残留旧内容。
+- 接收字段/表单名称索引 `FieldLabelIndex`，把子流程节点引用的目标表单编码翻译成表单名称；整体同步复用自动化那一次扫描结果，`workflow` 分项同步则单独扫描一次。
+- 单个表单的渲染或写盘失败会被捕获并计入跳过数，不会中断其余表单，避免留下“写了一半”的部分结果。
 
 ### `src/services/businessRuleReport.ts`
 
@@ -351,6 +387,7 @@ src/services/h3yunApi.ts
 - 读取根 `cmax.json`,按应用、分组、表单三级生成项目结构说明。
 - 在文件顶部标注所属企业名称(`companyName`),便于打开目录即确认这批代码属于哪个客户。
 - 说明本地目录结构、`cmax.json`、`.h3token` 等核心文件的用途。
+- 介绍本机配套的 `h3yun-dev-assistant` 开发技能与 `h3yun-sql-troubleshooter` SQL 查询 MCP,引导 AI 写代码前查阅技能、需要查数据时调用 MCP;说明 MCP 从同目录 `.h3token`、`cmax.json` 读取 Token 与企业引擎编码。
 - 按 `cmax.json` 中记录的顺序展示表单,弥补本地目录按名称排序、且不体现分组层级的问题。
 - 构建和同步完成后调用,重写 `README.md`。
 
@@ -401,10 +438,10 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 
 主要职责：
 
-- `buildSingleApp()` 完成一个应用的完整构建：创建/复用应用目录、取表单列表、拉取表单与代码、写 `automation.md`，最后才写入 `cmax.json` 中的应用配置（自动化失败不会留下“配置里有、目录没提交”的不一致）。
+- `buildSingleApp()` 完成一个应用的完整构建：创建/复用应用目录、取表单列表、拉取表单与代码、写 `automation.md` 与 `workflow.md`（流程设计拉取失败只告警，不阻断构建），最后才写入 `cmax.json` 中的应用配置（自动化与流程设计失败不会留下“配置里有、目录没提交”的不一致）。
 - 单个表单失败只回调 `warning` 并保留既有配置，不影响其他表单；应用级失败（如表单列表获取异常）直接抛出，由调用方决定是否继续。
 - 应用下没有表单属于正常情况，只回调进度不记警告，因此不会被评为“部分完成”。
-- 返回构建的表单数、自动化数量和是否出现过警告，供向导展示和 Git 提交汇总。
+- 返回构建的表单数、自动化数量、流程数量（含无流程表单数）和是否出现过警告，供向导展示和 Git 提交汇总。
 
 ### `src/ui/syncAllAppsForm.ts`
 
@@ -501,8 +538,9 @@ HTTP 请求工具。
 - `CmaxWorkspaceConfig`：根 `cmax.json` 的统一工作区配置结构,根级包含 `engineCode`、`companyName`、`h3yunApiVersion`、`systemUserId`。
 - `CmaxFormEntry`：表单配置条目,包含表单编码、名称和可选的分组名称 `groupPath`。
 - `FileContentMap`：一个表单下各代码文件的内容映射。
-- `SyncScope`：同步范围,取值为 `all`、`formDesign`、`code`、`automation`、`businessRule`,用于分项同步时限定拉取与写入的文件。
+- `SyncScope`：同步范围,取值为 `all`、`formDesign`、`code`、`automation`、`workflow`、`businessRule`,用于分项同步时限定拉取与写入的文件。
 - `BusinessRule`、`FormBusinessRules`：业务规则的解析结果结构,字段含义见各类型注释。
+- `FormWorkflow`、`WorkflowActivity`、`WorkflowParticipant`、`WorkflowRule`：流程设计的解析结果结构，参与人与流转条件均按设计器语义建模，字段含义见各类型注释。
 - `Automation`、`AutomationAction`、`AutomationCondition`、`AutomationFieldMapping`、`FormAutomations`：自动化配置的解析结果结构,字段含义见各类型注释。
 
 ### `src/parsers/`
@@ -519,6 +557,7 @@ HTTP 请求工具。
 - `listViewDesignerParser.ts`：解析列表设计器代码响应。
 - `automationParser.ts`：解析自动化列表响应，把触发类型、条件、执行动作翻译成可读结构，并解析字段赋值与消息内容中的字段占位符。
 - `businessRuleParser.ts`：解析业务规则响应，把 `FormulaEventHandlers` 转换为 `BusinessRule[]`，空值与缺失字段统一归一。
+- `workflowParser.ts`：解析流程设计响应，把 `WorkflowTemplate` 转换为 `FormWorkflow`；参与人表达式按 `+` 拆分后递归解析字段引用、固定人员/部门与 `MANAGEROF`、`RECURSIVEMANAGERSOF`、`SEARCHROLE`、`MANAGERBYLEVEL` 等函数；`WorkflowTemplate=null` 视为未开启流程。另提供 `isWorkflowDisabled` 判断 `GetMenuInfo` 的 `IsNeedStartWF`（兼容 `returnData`/`isNeedStartWF` 两种大小写）、`isWorkflowNeverStarted` 识别“从未配置过流程”的 `Successful=false` + “流程节点不存在”响应、`getWorkflowMenuInfoError` 校验其余 `Successful` 明确失败，以及只在 `IsRule`/`IsActivity` 显式为假时才剔除连线的过滤规则。
 
 ### `default-code/`
 
@@ -554,6 +593,7 @@ HTTP 请求工具。
 │   │   ├── list-frontend.js
 │   │   ├── list-backend.cs
 │   │   ├── automation.md
+│   │   ├── workflow.md
 │   │   └── business-rule.md
 │   └── 表单B(f4d5e6f)/
 │       ├── fields.md
@@ -562,6 +602,7 @@ HTTP 请求工具。
 │       ├── list-frontend.js
 │       ├── list-backend.cs
 │       ├── automation.md
+│       ├── workflow.md
 │       └── business-rule.md
 └── 其他应用/
 ```
@@ -575,6 +616,7 @@ HTTP 请求工具。
 - 表单条目可带 `groupPath` 字符串,记录该表单在氚云应用菜单中的分组名称;没有该字段表示表单直接位于应用顶层。`forms` 中条目的书写顺序即氚云应用菜单顺序。旧配置中的数组形式会在读取时自动转换为字符串,多级数组用 `" / "` 连接。
 - 本地目录只保留“应用 → 表单”两层,氚云分组不生成目录;根目录 `README.md` 负责呈现完整的三级结构。
 - `automation.md` 可由构建、整体同步或同步自动化生成,一个表单的多个自动化记录在同一个文件里,不按自动化数量拆分文件。
+- `workflow.md` 可由构建、整体同步或同步流程设计生成,一个表单的流程节点、参与人与流转条件记录在同一个文件里。
 - `business-rule.md` 只由“同步业务规则”生成,一个表单的全部业务规则记录在同一个文件里。业务规则仅老版本氚云支持,新版氚云已禁用,因此构建和整体同步不会生成该文件。
 - 根目录 `README.md` 由 `projectReadme.ts` 自动生成,构建或同步后重写;构建时随本次构建文件提交,同步时保留为待系统统一管理的文件变更。“从氚云批量同步”会在每个应用同步完成后重写。
 - “氚云代码”目录下的 `.h3token` 保存本地 Token，不应提交到 Git。
@@ -680,6 +722,70 @@ ReturnData.
 | `REMOVEFILE` | 移除目标表单附件控件中与当前表单指定附件相同的文件；目标表单只能是当前表单中关联表单控件对应的表单 |
 
 生成 `business-rule.md` 时会在文件头输出上述函数说明。
+
+## 流程设计的接口与数据结构
+
+流程设计同步使用氚云流程设计器接口：
+
+```text
+POST /Console/WorkflowDesigner/OnAction
+Content-Type: application/x-www-form-urlencoded
+Body: PostData={"ActionName":"GetMenuInfo","WorkflowCode":"<表单编码>","time":<毫秒时间戳>}
+Body: PostData={"ActionName":"Init","WorkflowCode":"<表单编码>","time":<毫秒时间戳>}
+```
+
+单个表单需要两次请求：先 `GetMenuInfo` 确认流程是否开启，已开启才继续请求 `Init`。流程模板位于 `ReturnData.Data.WorkflowTemplate`：
+
+```text
+ReturnData.Data
+  ├── WorkflowCode
+  ├── SchemaCode
+  ├── ClauseName
+  └── WorkflowTemplate            从未开启流程时为 null；已关闭流程仍返回旧模板
+        ├── WorkflowName          流程名称
+        ├── WorkflowVersion       流程版本
+        ├── Description           流程说明
+        ├── SchemaCode            表单编码
+        ├── StartActivityCode     开始节点编码
+        ├── EndActivityCode       结束节点编码
+        ├── StartActivity         开始节点对象
+        ├── EndActivity           结束节点对象
+        ├── Activities[]          流程节点
+        │     ├── ActivityCode    节点编码，如 Activity3
+        │     ├── DisplayName     节点名称
+        │     ├── ToolTipText     节点类型标识（Start/End/FillSheet/Approve/Connection/SubInstance/Circulate）
+        │     ├── ActivityType    节点类型数值（0 开始、1 结束、2 汇合点、3 经办、4 审批、9 子流程、25 抄送）
+        │     ├── Participants    参与人表达式
+        │     ├── ApproveExit / DisapproveExit / FinishExit   同意/不同意/完成出口条件（人数、百分比或数据项名称）
+        │     ├── DisapproveExitType / DisapproveExitActivityCode  不同意后的去向（Start/Previous/Any/Cancel）与指定节点编码
+        │     ├── AllowedTime     处理时限
+        │     └── Actions[]       启用的操作（`Name`、`IsActive`）
+        └── Rules[]               连线（流转规则）
+              ├── Id
+              ├── DisplayName     连线名称/分支名称
+              ├── PreActivityCode 起始节点编码
+              ├── PostActivityCode 目标节点编码
+              ├── Formula         流转条件公式
+              ├── FormulaText     条件可读文本
+              ├── Exclusive       是否为“使用 else 条件”
+              ├── FixedPoint      是否固定流转
+              └── IsSpecialRule   是否特殊规则
+```
+
+解析时需要注意的几处结构：
+
+- 流程是否开启**不能**只看 `Init` 的 `WorkflowTemplate`：在设计器点“关闭流程”后，该接口仍会返回关闭前的完整模板（节点、连线都在），只是 `ObjectId` 会变。唯一可靠的判断是同一接口的 `GetMenuInfo` → `ReturnData.IsNeedStartWF`，为 `true` 表示流程已关闭。`getWorkflow()` 会先查这一步，再决定是否请求 `Init`。
+- `GetMenuInfo` 的结构兼容与失败校验：字段名可能是 `ReturnData` 或小写 `returnData`、`IsNeedStartWF` 或 `isNeedStartWF`，只认一种大小写会让关闭检测静默失效。`Successful`/`successful` 显式为假时**不能一律抛错**：从未配置过流程的表单会返回 `Successful=false` + `ErrorMessage="流程节点不存在"`，`ReturnData` 为空对象，这是正常业务语义，由 `isWorkflowNeverStarted` 识别并按“无流程”处理。只有其余明确失败（如“用户未登陆!”、Token 过期）才抛错，由上层保留本地旧文件，不能拿过期的 `ReturnData` 下“已关闭”结论。这三点分别由 `isWorkflowDisabled`、`isWorkflowNeverStarted` 与 `getWorkflowMenuInfoError` 处理。
+- `WorkflowTemplate=null`：这种响应按“无流程”处理，写入内容只有「未开启」的 `workflow.md`。字段缺失、空对象、数组或字符串都表示响应结构异常，必须抛错让上层保留本地旧文件，不能静默覆盖。
+- `Successful`：可能是 boolean、`0/1` 或 `"true"/"false"`，`undefined` 不能当作失败，否则成功的无该字段响应会被误判。
+- 节点类型优先取 `ToolTipText`，它比 `ActivityType` 稳定；两者都识别不出时依次按 `IsEnd`、`IsApproveActivity` 兜底为结束/审批，其余按经办节点处理。已实测对照：`Start`=0、`End`=1、`Connection`=2、`FillSheet`=3、`Approve`=4、`SubInstance`=9、`Circulate`=25。
+- `StartActivity` / `EndActivity` 是模板上的独立节点对象，通常已包含在 `Activities` 中；只有编码非空且未被覆盖时才补入列表，避免出现空节点。`ActivityCode` 为空的节点项会被剔除，避免节点数量虚增；若过滤后没有任何可用节点编码，则抛错而不是写「未开启」。
+- `Rules[]` 需要过滤掉 `IsActivity=true` 或 `IsRule=false` 的条目，它们不是连线。注意 `IsRule` **缺失不等于 false**：只在字段显式为假时才剔除，否则某版接口不返回该字段会把整份连线过滤为空，生成“有节点、零连线”的文档。
+- 布尔字段（`IsRule`、`IsActivity`、`Exclusive`、`FixedPoint` 等）可能返回 boolean、数字 `0/1` 或字符串，必须显式判断；`Boolean("0")` 会得到 `true`。
+- `Exclusive=true` 且 `Formula` 为空表示设计器的“使用 else 条件”，即不满足同级其它条件时进入，文档中标注为 `else 分支`；它不代表“排他”。自定义条件的公式保存在 `Formula`。
+- 判断“是否分流”要看该节点的流出连线数量，而不是“有多少条连线带条件”：设计器允许一条带条件、另一条完全无条件地并联出去，只按条件判断会把无条件出口漏掉。
+- 子流程节点（`ToolTipText=SubInstance`）用 `SchemaCode` 指向目标流程表单编码，`Sync` 表示是否等子流程结束后才继续。目标表单编码在其它节点上取空串；`Sync` 在其它节点上取 `false`，在子流程节点上若接口未返回则记为 `null`，渲染为“接口未返回，无法判断是否等待子流程结束”，避免对未知状态做出确定性断言。
+- 参与人 `Participants` 以 `+` 表示并集，但函数参数里也可能出现 `+`，需按括号深度和引号状态拆分。`{字段编码}` 为人员部门控件引用，解析时用本地 `fields.md` 翻译成字段名称；`u(...)` 为人员、`d(...)` 为部门、`o(...)` 为组织、`r(...)` 为角色；`MANAGEROF`、`RECURSIVEMANAGERSOF`、`SEARCHROLE`、`MANAGERBYLEVEL` 等函数递归展开参数后拼成“函数名（参数，参数）”的可读文本。
 
 ## 打包与发布
 

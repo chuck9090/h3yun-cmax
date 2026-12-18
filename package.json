@@ -6,6 +6,7 @@
   "publisher": "ChuckFu",
   "author": "ChuckFu",
   "license": "GPL-3.0-only",
+  "icon": "assets/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/chuck9090/h3yun-cmax.git"
@@ -52,6 +53,10 @@
         "title": "同步业务规则"
       },
       {
+        "command": "h3yun-cmax.syncWorkflow",
+        "title": "同步流程设计"
+      },
+      {
         "command": "h3yun-cmax.updateProjectToken",
         "title": "更新氚云 Token"
       },
@@ -92,6 +97,10 @@
         },
         {
           "command": "h3yun-cmax.syncBusinessRule",
+          "when": "explorerResourceIsFolder"
+        },
+        {
+          "command": "h3yun-cmax.syncWorkflow",
           "when": "explorerResourceIsFolder"
         },
         {
@@ -138,8 +147,12 @@
           "group": "1_sync@3"
         },
         {
-          "command": "h3yun-cmax.syncBusinessRule",
+          "command": "h3yun-cmax.syncWorkflow",
           "group": "1_sync@4"
+        },
+        {
+          "command": "h3yun-cmax.syncBusinessRule",
+          "group": "1_sync@5"
         }
       ],
       "editor/context": [

@@ -426,9 +426,11 @@ function getComputationDescription(controlKey: string, options: UnknownRecord): 
 }
 
 /**
- * 格式化数据联动配置（DataLink），保留当前字段与来源字段的编码对应关系。
+ * 格式化数据联动配置（DataLink），按数据联动设置界面的结构输出：
+ * 联动目标表单、联动条件（本表字段 = 目标表字段，多条条件固定用 AND 连接）、
+ * 联动填充（将目标表字段填充到当前表当前控件）。
  */
-function formatDataLink(options: UnknownRecord): string {
+function formatDataLink(options: UnknownRecord, key: string): string {
   const conditions = parseJsonValue(options.DataLinkCondition);
   const result = getString(options, 'DataLinkResult');
   const sourceSchemaCode = getString(options, 'DataLinkSchemaCode');
@@ -439,25 +441,25 @@ function formatDataLink(options: UnknownRecord): string {
 
   const parts: string[] = [];
   if (sourceSchemaCode) {
-    parts.push(`来源表单 ${sourceSchemaCode}`);
+    parts.push(`联动目标表单 ${sourceSchemaCode}`);
   }
 
   if (hasConditions) {
-    const mappings = (conditions as unknown[])
+    const rules = (conditions as unknown[])
       .map((item) => {
         const condition = getRecord(item);
         const currentField = condition ? getString(condition, 'CurField') : '';
         const relationField = condition ? getString(condition, 'RelationField') : '';
-        return currentField && relationField ? `${currentField}→${relationField}` : '';
+        return currentField && relationField ? `本表 ${currentField} = 目标表 ${relationField}` : '';
       })
       .filter((item) => item.length > 0);
-    if (mappings.length > 0) {
-      parts.push(`关联字段 ${mappings.join('、')}`);
+    if (rules.length > 0) {
+      parts.push(`联动条件 ${rules.join(' AND ')}`);
     }
   }
 
   if (result) {
-    parts.push(`结果字段 ${result}`);
+    parts.push(`联动填充 将目标表 ${result} 填充到当前表 ${key}`);
   }
 
   return parts.length > 0 ? `数据联动：${parts.join('；')}` : '';
@@ -499,8 +501,6 @@ function getDatabaseDescription(
     }
   } else if (controlKey === 'FormRollup') {
     description = formatRollupSettings(options.RollupSettings, tableCode);
-  } else if (controlKey === 'FormNumber' || controlKey === 'FormFormula') {
-    description = formatDataLink(options);
   } else if (controlKey === 'FormAttachment' || controlKey === 'FormPhoto' || controlKey === 'FormHandSign') {
     description = '元数据表：H_BizObjectFile';
   } else if (controlKey === 'FormUser') {
@@ -527,7 +527,10 @@ function getDatabaseDescription(
     description = mappingFill ? `${base}；填充：${mappingFill}` : base;
   }
 
-  return appendDescription(description, getComputationDescription(controlKey, options));
+  // 数据联动是控件的通用配置，按实际配置输出，不限定控件类型；
+  // 公式型控件只能配置计算公式，不参与数据联动。
+  const dataLink = controlKey === 'FormFormula' ? '' : formatDataLink(options, key);
+  return appendDescription(description, dataLink, getComputationDescription(controlKey, options));
 }
 
 function createField(

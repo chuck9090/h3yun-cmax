@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { getPanelIconPath } from './panelIcon';
 
 const UPDATE_GUIDE_FILENAME = 'update-guide.html';
 
@@ -26,6 +27,7 @@ export function openUpdateGuide(): void {
     vscode.ViewColumn.One,
     { enableScripts: false, retainContextWhenHidden: true }
   );
+  panel.iconPath = getPanelIconPath();
   panel.webview.html = guideHtml;
 }
 

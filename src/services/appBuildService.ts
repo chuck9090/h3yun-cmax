@@ -7,7 +7,8 @@ import { mapWithConcurrency } from '../utils/promiseUtils';
 import { FORM_REQUEST_CONCURRENCY } from '../constants/concurrency';
 import { collectAllFieldLabels } from './fieldLabelService';
 import { writeAutomationFiles } from './automationSync';
-
+import { writeWorkflowFiles } from './workflowSync';
+import { FormWorkflow } from '../types';
 /**
  * 单个应用的构建进度、提示回调与取消信号。
  */
@@ -30,6 +31,12 @@ export interface BuildAppResult {
   /** 氚云侧表单总数。 */
   totalFormCount: number;
   automationCount: number;
+  /** 已开启流程的表单数。 */
+  workflowCount: number;
+  /** 未开启流程、写入“未开启”的 workflow.md 数量。 */
+  workflowEmptyCount: number;
+  /** 流程设计获取失败的表单数（本地旧文件保留）。 */
+  workflowFailureCount: number;
   /** 本次是否出现过警告(例如部分表单处理失败)。 */
   hasWarning: boolean;
 }
@@ -111,6 +118,9 @@ export async function buildSingleApp(
       builtFormCount: 0,
       totalFormCount: 0,
       automationCount: 0,
+      workflowCount: 0,
+      workflowEmptyCount: 0,
+      workflowFailureCount: 0,
       hasWarning
     };
   }
@@ -182,16 +192,54 @@ export async function buildSingleApp(
 
   // 自动化按应用一次性获取,直接覆盖写入各表单目录,不参与代码冲突处理。
   // 放在写 cmax.json 之前:自动化失败时不应把该应用登记进配置,否则会留下“配置里有、目录没提交”的不一致。
+  // 字段索引在自动化与流程设计之间复用,只扫描一次 fields.md。
+  // 新应用首次构建时 cmax.json 还没写入本应用，只按配置扫描会漏掉当前表单目录，
+  // 因此把刚建好的表单目录一并传入，否则字段名与子流程目标表单只能显示编码。
   reporter.progress?.('正在获取自动化配置...');
+  const builtFormFolders = Object.entries(orderedFormsRecord).map(([suffix, entry]) => ({
+    folderPath: path.join(appFolderPath, buildFolderName(entry.formName, suffix)),
+    formCode: entry.formCode
+  }));
+  const fieldLabels = collectAllFieldLabels(codeFolderPath, builtFormFolders);
   const automationResult = await h3yunApi.getAutomations(
     application.appCode,
-    collectAllFieldLabels(codeFolderPath)
+    fieldLabels
   );
   const automationSummary = writeAutomationFiles(
     appFolderPath,
     orderedFormsRecord,
     automationResult.formAutomations
   );
+
+  // 流程设计按表单逐个获取,写入 workflow.md。
+  // 与自动化一样放在写 cmax.json 之前;单个表单失败只降级为该表单不写文件。
+  // 复用同一份字段索引,避免和自动化各自扫描一遍全部应用的 fields.md。
+  reporter.progress?.('正在获取流程设计...');
+  const workflowsByFormCode = new Map<string, FormWorkflow | null>();
+  const workflowFailures: string[] = [];
+  // 与表单代码同步使用同一并发上限,表单多时不会退化成串行拖慢构建。
+  await mapWithConcurrency(forms, FORM_REQUEST_CONCURRENCY, async (form) => {
+    if (reporter.isCancelled?.()) {
+      return;
+    }
+    try {
+      const workflow = await h3yunApi.getWorkflow(form.formCode, form.formName, fieldLabels);
+      workflowsByFormCode.set(form.formCode, workflow);
+    } catch (error) {
+      workflowFailures.push(form.formName);
+      console.warn(`获取表单 "${form.formName}" 流程设计失败:`, error);
+    }
+  });
+
+  // 流程拉取失败属于可降级的警告:本地对应 workflow.md 保持原样,但要计入警告让用户知道。
+  if (workflowFailures.length > 0) {
+    reportWarning(`以下表单的流程设计获取失败，本地 workflow.md 保持原样: ${workflowFailures.join('、')}`);
+  }
+
+  const workflows = Array.from(workflowsByFormCode.values())
+    .filter((workflow): workflow is FormWorkflow => !!workflow);
+  const workflowCount = workflows.filter((workflow) => workflow.activities.length > 0).length;
+  const workflowSummary = writeWorkflowFiles(appFolderPath, orderedFormsRecord, workflowsByFormCode, fieldLabels);
 
   reporter.progress?.('正在生成配置文件...');
   fileService.createCmaxConfig(
@@ -210,6 +258,9 @@ export async function buildSingleApp(
     builtFormCount: Object.keys(orderedFormsRecord).length,
     totalFormCount: totalForms,
     automationCount: automationSummary.automationCount,
+    workflowCount,
+    workflowEmptyCount: workflowSummary.emptyCount,
+    workflowFailureCount: workflowFailures.length,
     hasWarning
   };
 }

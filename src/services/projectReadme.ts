@@ -91,8 +91,10 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
     lines.push(`> 所属企业：${config.companyName}`);
     lines.push('');
   }
-  lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表与前后端代码，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
-  lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写；“从氚云批量同步”会在每个应用同步完成后重写。请勿手工修改；同步自动化和同步业务规则不会重写本文件。');
+  lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表、前后端代码以及自动化与流程说明，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
+  lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写；“从氚云批量同步”会在每个应用同步完成后重写。请勿手工修改；同步自动化、同步流程设计与同步业务规则不会重写本文件。');
+  lines.push('');
+  lines.push('使用 AI 辅助开发时，请先阅读“五、AI 辅助资源（技能与 MCP）”，按说明查阅氚云搭建技能、调用 SQL 查询 MCP。');
   lines.push('');
 
   lines.push('## 一、目录结构');
@@ -112,6 +114,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('│   │   ├── list-frontend.js      # 列表前端代码');
   lines.push('│   │   ├── list-backend.cs       # 列表后端代码');
   lines.push('│   │   ├── automation.md         # 自动化配置（构建、整体同步或“同步自动化”后生成）');
+  lines.push('│   │   ├── workflow.md           # 流程设计（构建、整体同步或“同步流程设计”后生成）');
   lines.push('│   │   └── business-rule.md      # 业务规则（“同步业务规则”后生成，仅老版本氚云支持）');
   lines.push('│   └── ...');
   lines.push('└── ...');
@@ -120,6 +123,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('- 应用目录、表单目录名称后面的 `(a1a2b3c)`、`(f1a2b3c)` 是由氚云编码计算出的稳定后缀，用于避免同名目录冲突；完整对应关系记录在 `cmax.json` 中。');
   lines.push('- 本地目录只保留“应用 → 表单”两层：氚云系统中的“分组”不会生成文件夹，同一应用下的所有表单目录都直接放在应用目录下。');
   lines.push('- `automation.md` 可由构建、整体同步或“同步自动化”生成；一个表单的多个自动化都记录在同一个文件里，不会为每个自动化单独建文件。');
+  lines.push('- `workflow.md` 可由构建、整体同步或“同步流程设计”生成；按节点与连线呈现流程节点、参与人（部门/人员/角色/表单字段/函数查找）、流转条件与分支。');
   lines.push('- `business-rule.md` 只在执行“从氚云分项同步 → 同步业务规则”后生成；业务规则仅老版本氚云支持，新版氚云已禁用该功能。');
   lines.push('- 资源管理器按文件夹名称排序，与氚云系统中应用菜单的实际顺序不同。查找表单时，请以本文档“系统结构”章节或 `cmax.json` 中的记录顺序为准。');
   lines.push('');
@@ -193,9 +197,19 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('');
   lines.push('- 更新单个应用：在资源管理器中右键点击应用目录，选择“从氚云同步”。');
   lines.push('- 批量更新多个应用：右键点击“氚云代码”目录（或任意文件夹），选择“从氚云批量同步”，勾选后逐个同步。');
-  lines.push('- 只更新部分内容：右键点击应用目录，选择“从氚云分项同步”，可分别同步“表单设计”“代码”“自动化”“业务规则”。');
+  lines.push('- 只更新部分内容：右键点击应用目录，选择“从氚云分项同步”，可分别同步“表单设计”“代码”“自动化”“流程设计”“业务规则”。');
   lines.push('- 新增应用：按 `Ctrl+Shift+P` 打开命令面板，执行“从氚云构建项目”。');
   lines.push('- Token 失效：按提示重新输入 Token，或右键点击“氚云代码”目录，选择“更新氚云 Token”。');
+  lines.push('');
+
+  lines.push('## 五、AI 辅助资源（技能与 MCP）');
+  lines.push('');
+  lines.push('本节介绍两项与氚云开发相关的 AI 资源，读取本项目的 AI 可按需使用：');
+  lines.push('');
+  lines.push('- 技能 `h3yun-dev-assistant`：氚云二次开发助手，提供氚云 C# 后端、ES5 前端与 SQL 的 API 用法、开发规范与报错排查建议；编写或排查本目录代码前先查阅该技能，确认每个氚云专属 API 的作用与用法。');
+  lines.push('- MCP `h3yun-sql-troubleshooter`：提供只读 `query_sql` 工具，可把 SQL 发到氚云平台执行并返回真实数据；需要查询或核对氚云业务数据时主动调用该 MCP，并把本目录的绝对路径作为 `projectDir` 传入，MCP 会读取本文档同目录下的 `.h3token`（Token）与 `cmax.json`（企业引擎编码 EngineCode、`systemUserId` 等）完成认证。');
+  lines.push('');
+  lines.push('以上资源请按名称在 AI 工具的技能目录与 MCP 配置中查找。');
   lines.push('');
 
   return lines.join('\n');

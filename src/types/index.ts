@@ -90,13 +90,14 @@ export interface FileContentMap {
 
 /**
  * 同步范围。
- * - all：表单设计、代码与自动化
+ * - all：表单设计、代码、自动化与流程设计
  * - formDesign：仅同步表单设计（字段表 fields.md）
  * - code：仅同步表单与列表的前后端代码
  * - automation：仅同步自动化配置（automation.md）
  * - businessRule：仅同步业务规则（business-rule.md）
+ * - workflow：仅同步流程设计配置（workflow.md）
  */
-export type SyncScope = 'all' | 'formDesign' | 'code' | 'automation' | 'businessRule';
+export type SyncScope = 'all' | 'formDesign' | 'code' | 'automation' | 'businessRule' | 'workflow';
 
 /**
  * 自动化条件：组内为“且”，组间为“或”。
@@ -206,4 +207,77 @@ export interface FormBusinessRules {
   schemaCode: string;
   formName: string;
   rules: BusinessRule[];
+}
+
+/**
+ * 流程设计中的节点类别。
+ */
+export type WorkflowActivityKind = 'start' | 'end' | 'fill' | 'approve' | 'connection' | 'subProcess' | 'circulate';
+
+/**
+ * 流程设计中的参与人：字段引用、固定人员/部门、函数调用等。
+ * 函数调用的参数会递归解析，形成嵌套结构。
+ */
+export interface WorkflowParticipant {
+  raw: string;                                  // 原始表达式片段
+  kind: 'field' | 'user' | 'department' | 'organization' | 'role' | 'function' | 'value' | 'expression';
+  label: string;                                // 类型的中文名称
+  id: string;                                   // 字段编码、人员 id、函数名等
+  display: string;                              // 可读文本
+  functionName?: string;                         // 函数表达式的函数名
+  args?: WorkflowParticipant[];                  // 函数参数
+  suffix?: string;                               // 函数调用后的后缀（极少使用）
+}
+
+/**
+ * 流程设计中的单个节点。
+ */
+export interface WorkflowActivity {
+  activityCode: string;          // 节点编码，如 Activity3
+  displayName: string;           // 节点名称
+  kind: WorkflowActivityKind;    // 节点类别
+  isFirstActivity: boolean;      // 是否为发起节点
+  participants: WorkflowParticipant[]; // 参与人（审批人/经办人/抄送人）
+  actions: string[];             // 启用的操作名称，如“同意”“不同意”
+  approveExit: string;           // 审批通过出口
+  disapproveExit: string;        // 审批不通过出口
+  disapproveExitType: string;    // 不同意后的节点设置（Start/Previous/Any/Cancel）
+  disapproveExitActivityCode: string; // 不同意后驳回到指定节点时的目标节点编码
+  finishExit: string;            // 完成出口
+  notifyOriginator: boolean;     // 是否通知发起人
+  allowedTime: string;           // 处理时限
+  subProcessSchemaCode: string;  // 子流程节点调用的目标流程表单编码
+  subProcessSync: boolean | null; // 子流程节点：是否等子流程结束后才继续；null 表示接口未返回
+}
+
+/**
+ * 流程设计中的一条连线（流转规则）。
+ */
+export interface WorkflowRule {
+  id: number;                    // 连线编号
+  displayName: string;           // 连线名称/分支名称
+  preActivityCode: string;       // 起始节点编码
+  postActivityCode: string;      // 目标节点编码
+  isElseBranch: boolean;         // 是否为“使用else条件”分支
+  isConditional: boolean;        // 是否带条件（自定义条件或 else 条件），用于画虚线
+  exclusive: boolean;            // 接口原始 Exclusive 标记
+  fixedPoint: boolean;           // 是否固定流转
+  isSpecialRule: boolean;        // 是否特殊规则
+  formula: string;               // 流转条件公式
+  formulaText: string;           // 流转条件可读文本
+}
+
+/**
+ * 单个表单的流程设计配置。
+ */
+export interface FormWorkflow {
+  schemaCode: string;
+  formName: string;
+  workflowName: string;
+  workflowVersion: number;
+  description: string;
+  startActivityCode: string;
+  endActivityCode: string;
+  activities: WorkflowActivity[];
+  rules: WorkflowRule[];
 }

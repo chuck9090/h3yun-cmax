@@ -153,8 +153,14 @@ function mergeFormFields(index: FieldLabelIndex, formFolderPath: string, formCod
  * 收集“氚云代码”目录下所有应用的字段名称索引。
  * 自动化可以跨应用引用其他表单的字段,因此不能只扫描当前应用。
  * @param codeFolderPath “氚云代码”根目录
+ * @param extraFormFolders 额外要扫描的表单目录：新应用首次构建时目录已建好、
+ *   但还没写进 cmax.json，只按配置扫描会漏掉本应用，导致字段名与子流程
+ *   目标表单只能显示编码。这里把这些目录一并合并进来。
  */
-export function collectAllFieldLabels(codeFolderPath: string): FieldLabelIndex {
+export function collectAllFieldLabels(
+  codeFolderPath: string,
+  extraFormFolders?: Array<{ folderPath: string; formCode: string }>
+): FieldLabelIndex {
   const index: FieldLabelIndex = {
     labels: new Map(),
     childrenOf: new Map(),
@@ -188,6 +194,14 @@ export function collectAllFieldLabels(codeFolderPath: string): FieldLabelIndex {
     }
   } catch (error) {
     console.warn('收集字段名称索引失败,将回退为显示字段编码:', error);
+  }
+
+  // 配置里还没有的表单目录（首次构建）单独补扫，避免索引为空。
+  for (const item of extraFormFolders || []) {
+    if (!item?.folderPath || !item.formCode) {
+      continue;
+    }
+    mergeFormFields(index, item.folderPath, item.formCode);
   }
 
   return index;

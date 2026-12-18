@@ -37,6 +37,15 @@ import {
   FormulaEventHandlersResponse,
   parseBusinessRules
 } from '../parsers/businessRuleParser';
+import {
+  WorkflowDesignerResponse,
+  WorkflowMenuInfoResponse,
+  getWorkflowMenuInfoError,
+  isWorkflowDisabled,
+  isWorkflowNeverStarted,
+  parseWorkflowDesignerResponse
+} from '../parsers/workflowParser';
+import { FormWorkflow } from '../types';
 import { FieldLabelIndex } from './fieldLabelService';
 import {
   ListViewCode,
@@ -901,6 +910,65 @@ export class H3YunLegacyApiService {
     ensureSuccessfulStatus(response.statusCode, '获取业务规则');
     const apiResponse = parseJsonResponse<FormulaEventHandlersResponse>(response);
     return parseBusinessRules(apiResponse);
+  }
+
+  /**
+   * 获取单个表单的流程设计配置。
+   *
+   * 先请求 GetMenuInfo 确认流程是否开启：
+   * - 从未配置过流程的表单返回 `Successful=false` + “流程节点不存在”，按无流程处理；
+   * - 已关闭流程的表单返回 `IsNeedStartWF=true`，同样按无流程处理。
+   * 这两种情况都直接返回 null，不再请求 Init；后者若不拦截，Init 仍会返回
+   * 关闭前的完整模板，把旧流程写进 workflow.md。
+   *
+   * @param formCode 表单编码
+   * @param formName 表单名称，用于文档标题兜底
+   * @param fieldLabelMap 字段与表单名称索引，用于把参与人字段引用翻译为名称
+   */
+  async getWorkflow(
+    formCode: string,
+    formName?: string,
+    fieldLabelMap?: FieldLabelIndex
+  ): Promise<FormWorkflow | null> {
+    const url = buildUrl('/Console/WorkflowDesigner/OnAction');
+    const headers = {
+      ...getAuthHeaders(),
+      'Accept': 'application/json, text/plain, */*',
+      'Content-Type': 'application/x-www-form-urlencoded'
+    };
+
+    const menuInfoBody = `PostData=${encodeURIComponent(JSON.stringify({
+      ActionName: 'GetMenuInfo',
+      WorkflowCode: formCode,
+      time: Date.now()
+    }))}`;
+    const menuInfoResponse = await post(url, menuInfoBody, headers);
+    ensureSuccessfulStatus(menuInfoResponse.statusCode, '获取流程菜单信息');
+    const menuInfo = parseJsonResponse<WorkflowMenuInfoResponse>(menuInfoResponse);
+    // 从未开启过流程：接口返回“流程节点不存在”，是正常业务语义，按无流程处理。
+    if (isWorkflowNeverStarted(menuInfo)) {
+      return null;
+    }
+    // 明确失败时抛错，交给同步层保留本地旧文件；不能拿过期的 ReturnData 下结论。
+    const menuInfoError = getWorkflowMenuInfoError(menuInfo);
+    if (menuInfoError) {
+      throw new Error(`获取流程菜单信息失败: ${menuInfoError}`);
+    }
+    if (isWorkflowDisabled(menuInfo)) {
+      return null;
+    }
+
+    const postData = JSON.stringify({
+      ActionName: 'Init',
+      WorkflowCode: formCode,
+      time: Date.now()
+    });
+    const body = `PostData=${encodeURIComponent(postData)}`;
+    const response = await post(url, body, headers);
+
+    ensureSuccessfulStatus(response.statusCode, '获取流程设计');
+    const apiResponse = parseJsonResponse<WorkflowDesignerResponse>(response);
+    return parseWorkflowDesignerResponse(apiResponse, formCode, formName || '', fieldLabelMap);
   }
 
   /**

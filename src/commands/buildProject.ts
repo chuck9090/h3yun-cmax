@@ -283,7 +283,10 @@ async function buildSelectedApps(
         result
       });
 
-      const formInfo = `表单 ${result.builtFormCount}/${result.totalFormCount} 个，自动化 ${result.automationCount} 个`;
+      const workflowFailureText = result.workflowFailureCount > 0
+        ? `，流程获取失败 ${result.workflowFailureCount} 个`
+        : '';
+      const formInfo = `表单 ${result.builtFormCount}/${result.totalFormCount} 个，自动化 ${result.automationCount} 个，流程 ${result.workflowCount} 个（无流程 ${result.workflowEmptyCount} 个${workflowFailureText}）`;
       if (result.hasWarning) {
         context.postStatus(appCode, 'partial');
         context.postLog(appCode, 'info', `构建完成（部分表单失败），${formInfo}`);
@@ -351,11 +354,12 @@ async function offerCommit(codeFolderPath: string, outcomes: AppBuildOutcome[]):
     : appNames.join('、');
   const formTotal = succeeded.reduce((sum, item) => sum + (item.result?.builtFormCount || 0), 0);
   const automationTotal = succeeded.reduce((sum, item) => sum + (item.result?.automationCount || 0), 0);
+  const workflowTotal = succeeded.reduce((sum, item) => sum + (item.result?.workflowCount || 0), 0);
   const partialCount = succeeded.filter((item) => item.hasWarning).length;
   const failedCount = outcomes.filter((item) => !item.success).length;
 
   const summaryParts = [
-    `项目构建完成! 应用: ${succeeded.length} 个，表单: ${formTotal} 个，自动化: ${automationTotal} 个`
+    `项目构建完成! 应用: ${succeeded.length} 个，表单: ${formTotal} 个，自动化: ${automationTotal} 个，流程: ${workflowTotal} 个`
   ];
   if (partialCount > 0) {
     summaryParts.push(`部分完成 ${partialCount} 个`);

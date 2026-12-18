@@ -3,10 +3,11 @@ import * as path from 'path';
 import { h3yunApi } from '../services/h3yunApi';
 import { fileService } from '../services/fileService';
 import { saveProjectReadme } from '../services/projectReadme';
-import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, SyncScope, BusinessRule } from '../types';
+import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, SyncScope, BusinessRule, FormWorkflow } from '../types';
 import { collectAllFieldLabels } from '../services/fieldLabelService';
 import { writeAutomationFiles } from '../services/automationSync';
 import { writeBusinessRuleFiles } from '../services/businessRuleSync';
+import { writeWorkflowFiles } from '../services/workflowSync';
 import { ensureCompanyName } from '../services/companyNameService';
 import { buildFolderName, CODE_FOLDER_NAME, folderExists, listSubfolders } from '../utils/folderUtils';
 import { mapWithConcurrency } from '../utils/promiseUtils';
@@ -129,6 +130,24 @@ interface FormRef {
 interface BusinessRuleFetchResult {
   rulesByFormCode: Map<string, BusinessRule[]>;
   failures: Array<{ formCode: string; formName: string; error: string }>;
+}
+
+interface WorkflowFetchResult {
+  workflowsByFormCode: Map<string, FormWorkflow | null>;
+  failures: Array<{ formCode: string; formName: string; error: string }>;
+}
+
+/**
+ * 统计实际启用了流程的表单数量（未开启流程的表单在映射中为 null）。
+ */
+function countEnabledWorkflows(workflows: Map<string, FormWorkflow | null>): number {
+  let count = 0;
+  for (const workflow of workflows.values()) {
+    if (workflow && workflow.activities.length > 0) {
+      count++;
+    }
+  }
+  return count;
 }
 
 /**
@@ -259,6 +278,105 @@ async function fetchBusinessRulesWithTokenRetry(
 }
 
 /**
+ * 逐个表单获取流程设计配置。
+ * 流程设计接口按表单返回,单个表单失败不影响其它表单:失败表单不返回配置,
+ * 写入阶段会跳过它并保留本地旧文件。
+ *
+ * 请求按批发送:每批最多 `BUSINESS_RULE_REQUEST_BATCH_SIZE`(10) 个表单。
+ * 注意每个表单会先后发两次请求(GetMenuInfo + Init),因此单批在途请求最多 20 个,
+ * 这里控制的是并发表单数而不是并发 HTTP 请求数。
+ */
+async function fetchWorkflows(
+  forms: FormRef[],
+  fieldLabelMap: ReturnType<typeof collectAllFieldLabels>,
+  onProgress?: (done: number, total: number) => void
+): Promise<WorkflowFetchResult> {
+  const workflowsByFormCode = new Map<string, FormWorkflow | null>();
+  const failures: WorkflowFetchResult['failures'] = [];
+  let processedCount = 0;
+  const batchSize = Math.max(1, Math.min(BUSINESS_RULE_REQUEST_BATCH_SIZE, 10));
+
+  for (let start = 0; start < forms.length; start += batchSize) {
+    const batch = forms.slice(start, start + batchSize);
+
+    await Promise.all(batch.map(async (form) => {
+      try {
+        const workflow = await h3yunApi.getWorkflow(form.formCode, form.formName, fieldLabelMap);
+        workflowsByFormCode.set(form.formCode, workflow);
+      } catch (error) {
+        failures.push({
+          formCode: form.formCode,
+          formName: form.formName,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }));
+
+    processedCount += batch.length;
+    onProgress?.(processedCount, forms.length);
+  }
+
+  return { workflowsByFormCode, failures };
+}
+
+/**
+ * 获取流程设计配置,Token 失效时重新输入后只重试失败的表单。
+ */
+async function fetchWorkflowsWithTokenRetry(
+  config: CmaxConfig,
+  workspaceConfig: CmaxWorkspaceConfig,
+  engineCode: string,
+  codeFolderPath: string,
+  forms: FormRef[],
+  reportProgress: (message: string, increment?: number) => void,
+  isCancelled?: () => boolean,
+  fieldLabels?: ReturnType<typeof collectAllFieldLabels>
+): Promise<WorkflowFetchResult> {
+  // 整体同步会先为自动化扫描一次字段索引,这里优先复用,避免重复扫盘。
+  const labels = fieldLabels || collectAllFieldLabels(codeFolderPath);
+  const result = await fetchWorkflows(forms, labels, (done, total) => {
+    reportProgress(`正在获取流程设计 ${done}/${total}...`);
+  });
+  const tokenFailures = result.failures.filter((failure) => isTokenErrorMessage(failure.error));
+
+  if (tokenFailures.length === 0) {
+    return result;
+  }
+
+  if (isCancelled?.()) {
+    throw new SyncCancelledError('已取消同步', true);
+  }
+  const newToken = await promptForTokenWithProjectInfo(
+    'Token 已失效,请重新输入 h3_token 后继续同步流程设计'
+  );
+  if (!newToken) {
+    throw new SyncCancelledError('已取消同步', true);
+  }
+
+  h3yunApi.setToken(newToken, engineCode);
+  fileService.saveToken(codeFolderPath, newToken);
+  fileService.ensureGitIgnore(codeFolderPath);
+  reportProgress('正在使用新 Token 重新获取流程设计...', 10);
+
+  const retryFormCodes = new Set(tokenFailures.map((failure) => failure.formCode));
+  const retried = await fetchWorkflows(
+    forms.filter((form) => retryFormCodes.has(form.formCode)),
+    labels,
+    (done, total) => reportProgress(`正在重新获取流程设计 ${done}/${total}...`)
+  );
+
+  for (const [formCode, workflow] of retried.workflowsByFormCode) {
+    result.workflowsByFormCode.set(formCode, workflow);
+  }
+  result.failures = [
+    ...result.failures.filter((failure) => !retryFormCodes.has(failure.formCode)),
+    ...retried.failures
+  ];
+
+  return result;
+}
+
+/**
  * 获取应用自动化配置,Token 失效时重新输入后重试。
  * 整体同步在写入表单文件前调用,避免自动化失败后留下部分同步结果。
  */
@@ -268,9 +386,11 @@ async function fetchAutomationsWithTokenRetry(
   engineCode: string,
   codeFolderPath: string,
   reportProgress: (message: string, increment?: number) => void,
-  isCancelled?: () => boolean
+  isCancelled?: () => boolean,
+  fieldLabels?: ReturnType<typeof collectAllFieldLabels>
 ): Promise<AutomationFetchResult> {
-  const labels = collectAllFieldLabels(codeFolderPath);
+  // 字段索引扫描成本随应用数量增长,允许调用方传入已扫好的索引复用。
+  const labels = fieldLabels || collectAllFieldLabels(codeFolderPath);
   const fetchAutomations = () => h3yunApi.getAutomations(config.appCode, labels);
 
   try {
@@ -426,11 +546,12 @@ async function syncAppFolderName(
  * 各同步范围在提示文案中的名称
  */
 const SYNC_SCOPE_LABELS: Record<SyncScope, string> = {
-  all: '表单设计、代码与自动化',
+  all: '表单设计、代码、自动化与流程设计',
   formDesign: '表单设计',
   code: '代码',
   automation: '自动化',
-  businessRule: '业务规则'
+  businessRule: '业务规则',
+  workflow: '流程设计'
 };
 
 /**
@@ -627,8 +748,8 @@ export async function handleSyncProject(
   const fetchLabel = scope === 'formDesign' ? '表单设计' : '表单代码';
   // 只有整体同步和“同步表单设计”按氚云最新表单列表处理应用下表单的增减:
   // 新增表单建目录、重命名变更名称的表单、清理已删除的表单。
-  // “同步代码”“同步自动化”“同步业务规则”只处理本地已有表单目录,不新增、不重命名、不删除任何表单目录。
-  const handlesStructure = scope !== 'code' && scope !== 'automation' && scope !== 'businessRule';
+  // “同步代码”“同步自动化”“同步业务规则”“同步流程设计”只处理本地已有表单目录,不新增、不重命名、不删除任何表单目录。
+  const handlesStructure = scope !== 'code' && scope !== 'automation' && scope !== 'businessRule' && scope !== 'workflow';
   const progressTitle = scope === 'all'
     ? `正在同步应用: ${config.appName}`
     : `正在同步${scopeLabel}: ${config.appName}`;
@@ -721,6 +842,61 @@ export async function handleSyncProject(
           return;
         }
 
+        if (scope === 'workflow') {
+          throwIfCancelled();
+          const targets = toLocalFormRefs(appFolderPath, config.forms);
+          if (targets.length === 0) {
+            fileService.updateLastSyncTime(codeFolderPath, appSuffix);
+            reportInfo(`【${config.appName}】该应用下没有已同步到本地的表单，无需同步流程设计。`);
+            return;
+          }
+
+          progress.report({ message: '正在获取流程设计...', increment: 20 });
+          // 字段索引只扫描一次：拉取阶段用它翻译参与人字段引用，
+          // 写入阶段用它翻译子流程的目标表单，两处共用同一份。
+          const workflowFieldLabels = collectAllFieldLabels(codeFolderPath);
+          const result = await fetchWorkflowsWithTokenRetry(
+            config,
+            workspaceConfig,
+            engineCode,
+            codeFolderPath,
+            targets,
+            (message, increment) => progress.report({ message, increment }),
+            options.isCancelled,
+            workflowFieldLabels
+          );
+
+          throwIfCancelled();
+          progress.report({ message: '正在写入 workflow.md...', increment: 60 });
+          const summary = writeWorkflowFiles(
+            appFolderPath,
+            config.forms,
+            result.workflowsByFormCode,
+            workflowFieldLabels
+          );
+
+          progress.report({ message: '完成!', increment: 100 });
+          fileService.updateLastSyncTime(codeFolderPath, appSuffix);
+
+          const skippedSummary = summary.skippedCount > 0
+            ? `, 跳过本地未同步的表单: ${summary.skippedCount}`
+            : '';
+          const failedSummary = result.failures.length > 0
+            ? `, 失败: ${result.failures.length}`
+            : '';
+          const message = `【${config.appName}】流程设计同步完成! 表单: ${summary.writtenCount}, 节点: ${summary.activityCount}, 连线: ${summary.ruleCount}${skippedSummary}${failedSummary}`;
+
+          if (result.failures.length > 0) {
+            const failureNames = result.failures.map((failure) => failure.formName).join('、');
+            reportWarning(
+              `${message}\n\n以下表单的流程设计获取失败，本地 workflow.md 保持原样: ${failureNames}`
+            );
+          } else {
+            reportInfo(message);
+          }
+          return;
+        }
+
         // Step 1: 获取最新的表单列表
         throwIfCancelled();
         let forms;
@@ -774,16 +950,40 @@ export async function handleSyncProject(
         // 这样自动化请求失败时不会留下“代码已更新、自动化未更新”的部分结果。
         let automationResult: AutomationFetchResult | undefined;
         let automationSummary: ReturnType<typeof writeAutomationFiles> | undefined;
+        let workflowFetchResult: WorkflowFetchResult | undefined;
+        let workflowSummary: ReturnType<typeof writeWorkflowFiles> | undefined;
+        // 自动化与流程设计共用同一份字段索引,只扫描一次 fields.md。
+        let fieldLabels: ReturnType<typeof collectAllFieldLabels> | undefined;
         if (scope === 'all') {
           progress.report({ message: '正在获取自动化配置...', increment: 10 });
+          fieldLabels = collectAllFieldLabels(codeFolderPath);
           automationResult = await fetchAutomationsWithTokenRetry(
             config,
             workspaceConfig,
             engineCode,
             codeFolderPath,
             (message, increment) => progress.report({ message, increment }),
-            options.isCancelled
+            options.isCancelled,
+            fieldLabels
           );
+
+          // 流程设计与自动化一样按应用整体拉取,放在写入表单文件之前,
+          // 避免留下“表单已更新、流程未更新”的部分结果。
+          // 没有表单时无需拉取流程(写入阶段也会因为目录不存在而空转)。
+          if (forms.length > 0) {
+            throwIfCancelled();
+            progress.report({ message: '正在获取流程设计...', increment: 5 });
+            workflowFetchResult = await fetchWorkflowsWithTokenRetry(
+              config,
+              workspaceConfig,
+              engineCode,
+              codeFolderPath,
+              forms.map((form) => ({ formCode: form.formCode, formName: form.formName })),
+              (message, increment) => progress.report({ message, increment }),
+              options.isCancelled,
+              fieldLabels
+            );
+          }
         }
 
         if (forms.length === 0) {
@@ -1082,6 +1282,18 @@ export async function handleSyncProject(
             automationResult.formAutomations
           );
         }
+
+        if (scope === 'all' && workflowFetchResult) {
+          // 流程设计与自动化一样直接覆盖 workflow.md,不参与代码冲突确认。
+          // 接住统计结果,避免用“远端拉取数量”冒充“实际写入数量”。
+          // 字段索引与自动化共用同一份,只扫描一次 fields.md。
+          workflowSummary = writeWorkflowFiles(
+            appFolderPath,
+            handlesStructure ? updatedFormsRecord : config.forms,
+            workflowFetchResult.workflowsByFormCode,
+            fieldLabels
+          );
+        }
         fileService.updateLastSyncTime(codeFolderPath, appSuffix);
         fileService.saveFailedNodesReport(codeFolderPath, config.appName, loadFormFailures);
         saveProjectReadme(codeFolderPath);
@@ -1095,9 +1307,12 @@ export async function handleSyncProject(
         const automationText = automationSummary
           ? `, 自动化: ${automationSummary.automationCount}`
           : '';
+        const workflowText = workflowSummary && workflowFetchResult
+          ? `, 流程: ${countEnabledWorkflows(workflowFetchResult.workflowsByFormCode)}`
+          : '';
         const codeFailureFormCount = new Set(codeFailures.map((failure) => failure.formCode)).size;
         const codeFailureSummary = codeFailureFormCount > 0 ? `, 代码获取失败: ${codeFailureFormCount}` : '';
-        const summary = `【${config.appName}】${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${codeFailureSummary}`;
+        const summary = `【${config.appName}】${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${workflowText}${codeFailureSummary}`;
 
         // 用户在差异预览里点过“放弃确认”:差异文件全部保留本地版本,需要明确引导重新同步并统一处理
         const conflictSkipCount = conflictSession.skippedBySession;
@@ -1130,7 +1345,12 @@ export async function handleSyncProject(
               .map((group) => `${group.name}（${Array.from(group.parts).join('、')}）`)
               .join('\n')}`
             : '';
-          reportWarning(`${summary}${codeFailureDetail}`);
+          const workflowFailureDetail = workflowFetchResult && workflowFetchResult.failures.length > 0
+            ? `\n\n以下表单的流程设计获取失败，本地 workflow.md 保持原样:\n${workflowFetchResult.failures
+              .map((failure) => failure.formName || failure.formCode)
+              .join('\n')}`
+            : '';
+          reportWarning(`${summary}${codeFailureDetail}${workflowFailureDetail}`);
         }
       } catch (error) {
         if (error instanceof SyncCancelledError) {

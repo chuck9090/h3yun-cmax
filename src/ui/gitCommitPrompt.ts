@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { getPanelIconPath } from './panelIcon';
 
 export const DEFAULT_COMMIT_MESSAGE = '从氚云同步';
 
@@ -19,6 +20,7 @@ export async function promptForCommitMessage(summary?: string, appName?: string)
       }
     );
 
+    panel.iconPath = getPanelIconPath();
     panel.webview.html = getWebviewContent(buildDefaultCommitMessage(appName), summary);
 
     panel.webview.onDidReceiveMessage((message) => {
