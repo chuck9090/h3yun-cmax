@@ -2,7 +2,7 @@
   "name": "h3yun-cmax",
   "displayName": "H3Yun CMax",
   "description": "氚云低代码平台二开代码同步工具 - 自动从氚云平台同步应用代码到本地,实现版本管理和AI辅助开发",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "publisher": "ChuckFu",
   "author": "ChuckFu",
   "license": "GPL-3.0-only",
@@ -63,6 +63,21 @@
       {
         "command": "h3yun-cmax.queryFormName",
         "title": "查询氚云表单名称"
+      },
+      {
+        "command": "h3yun-cmax.diffUseLocal",
+        "title": "使用本地版本",
+        "icon": "$(device-desktop)"
+      },
+      {
+        "command": "h3yun-cmax.diffUseRemote",
+        "title": "使用氚云版本",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "h3yun-cmax.diffSkip",
+        "title": "放弃后续确认",
+        "icon": "$(debug-step-out)"
       }
     ],
     "submenus": [
@@ -109,6 +124,18 @@
         {
           "command": "h3yun-cmax.queryFormName",
           "when": "editorTextFocus && editorHasSelection"
+        },
+        {
+          "command": "h3yun-cmax.diffUseLocal",
+          "when": "false"
+        },
+        {
+          "command": "h3yun-cmax.diffUseRemote",
+          "when": "false"
+        },
+        {
+          "command": "h3yun-cmax.diffSkip",
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -160,6 +187,23 @@
           "command": "h3yun-cmax.queryFormName",
           "when": "editorTextFocus && editorHasSelection",
           "group": "navigation@10"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "h3yun-cmax.diffUseLocal",
+          "when": "resourceScheme == h3yun-cmax-diff",
+          "group": "navigation@1"
+        },
+        {
+          "command": "h3yun-cmax.diffUseRemote",
+          "when": "resourceScheme == h3yun-cmax-diff",
+          "group": "navigation@2"
+        },
+        {
+          "command": "h3yun-cmax.diffSkip",
+          "when": "resourceScheme == h3yun-cmax-diff",
+          "group": "navigation@3"
         }
       ]
     }

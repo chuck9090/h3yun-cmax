@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { h3yunApi } from '../services/h3yunApi';
 import { fileService } from '../services/fileService';
 import { gitService } from '../services/gitService';
@@ -120,11 +121,14 @@ export async function handleBuildProject(): Promise<void> {
     h3Token: presetToken,
 
     async listApps(engineCode, h3Token) {
+      console.log(`构建查询应用: token指纹=${tokenFingerprint(h3Token)}, engineCode=${engineCode}`);
       const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
       h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
       h3yunApi.setToken(h3Token, engineCode);
 
       const { applications, source } = await h3yunApi.getApplicationsWithSource();
+      console.log(`构建查询应用列表: 来源=${source}, 数量=${applications.length}`);
+      console.log('构建应用列表编码:', applications.map((application) => application.appCode).join(', '));
       queriedApps = applications.map((application) => ({
         appCode: application.appCode,
         appName: application.appName
@@ -137,6 +141,8 @@ export async function handleBuildProject(): Promise<void> {
     },
 
     async run(engineCode, h3Token, appCodes, context) {
+      console.log(`构建开始: token指纹=${tokenFingerprint(h3Token)}, engineCode=${engineCode}, 应用数=${appCodes.length}`);
+      console.log('构建开始收到的应用编码:', JSON.stringify(appCodes));
       // 重新设置一次认证信息,保证使用本次查询时的 Token 与引擎编码。
       const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
       h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
@@ -198,6 +204,13 @@ function normalizeAppCode(value: string | undefined | null): string {
 }
 
 /**
+ * 生成 Token 的短指纹用于日志排查，不暴露 Token 本身。
+ */
+function tokenFingerprint(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 8);
+}
+
+/**
  * 按用户勾选的顺序逐个构建应用,把进度写回向导。
  */
 async function buildSelectedApps(
@@ -233,9 +246,15 @@ async function buildSelectedApps(
     if (!application) {
       // 列表里没有的编码:用功能节点接口按编码单独确认,列表走兜底时也能构建合法编码。
       const resolved = await h3yunApi.resolveApplication(normalizedCode);
+      console.log(`构建按编码解析应用 ${normalizedCode}: ${resolved?.status ?? 'undefined'}`);
+
+      if (resolved?.status === 'resolved') {
+        appByCode.set(normalizedCode, resolved.application);
+      }
 
       // 编码无效,或编码有效但拿不到应用名称(无法确定目录名),都按失败处理。
-      if (!resolved || resolved.status === 'existNoName') {
+      // 应用名称始终以氚云接口返回的最新名称为准，不使用本地 cmax.json 中的旧名称兜底。
+      if (!appByCode.has(normalizedCode)) {
         const message = !resolved
           ? '未找到该应用编码，请检查是否正确'
           : '该应用编码有效，但未能获取应用名称，无法确定应用目录名，请在应用列表恢复后再构建';
@@ -251,7 +270,6 @@ async function buildSelectedApps(
         failedCount++;
         continue;
       }
-      appByCode.set(normalizedCode, resolved.application);
     }
 
     const targetApp = appByCode.get(normalizedCode)!;
@@ -286,7 +304,7 @@ async function buildSelectedApps(
       const workflowFailureText = result.workflowFailureCount > 0
         ? `，流程获取失败 ${result.workflowFailureCount} 个`
         : '';
-      const formInfo = `表单 ${result.builtFormCount}/${result.totalFormCount} 个，自动化 ${result.automationCount} 个，流程 ${result.workflowCount} 个（无流程 ${result.workflowEmptyCount} 个${workflowFailureText}）`;
+      const formInfo = `表单 ${result.builtFormCount}/${result.totalFormCount} 个，自动化 ${result.automationCount} 个，流程 ${result.workflowCount} 个${workflowFailureText}`;
       if (result.hasWarning) {
         context.postStatus(appCode, 'partial');
         context.postLog(appCode, 'info', `构建完成（部分表单失败），${formInfo}`);
@@ -369,14 +387,29 @@ async function offerCommit(codeFolderPath: string, outcomes: AppBuildOutcome[]):
   }
   const summary = summaryParts.join('，');
   const commitMessage = `添加${appNameList}应用`;
-
-  if (failedCount > 0) {
-    const detail = outcomes
+  const failedDetail = failedCount > 0
+    ? outcomes
       .filter((item) => !item.success)
       .map((item) => `${item.appName}: ${item.message || '未知错误'}`)
-      .join('\n');
+      .join('\n')
+    : '';
+
+  // 本机没有可用的 Git 命令时提交必然失败，只汇报构建结果，不再弹出提交确认。
+  if (!(await gitService.isGitAvailable())) {
+    const noGitMessage = failedDetail
+      ? `${summary}\n\n以下应用构建失败，其目录不会提交:\n${failedDetail}\n\n未检测到 Git，已跳过自动提交。`
+      : `${summary}\n\n未检测到 Git，已跳过自动提交。`;
+    if (failedCount > 0) {
+      vscode.window.showWarningMessage(noGitMessage);
+    } else {
+      vscode.window.showInformationMessage(noGitMessage);
+    }
+    return;
+  }
+
+  if (failedCount > 0) {
     const action = await vscode.window.showWarningMessage(
-      `${summary}\n\n以下应用构建失败，其目录不会提交:\n${detail}`,
+      `${summary}\n\n以下应用构建失败，其目录不会提交:\n${failedDetail}`,
       { modal: true },
       '提交',
       '跳过'
@@ -403,7 +436,7 @@ async function offerCommit(codeFolderPath: string, outcomes: AppBuildOutcome[]):
     .filter((folderPath): folderPath is string => !!folderPath);
 
   try {
-    await vscode.window.withProgress(
+    const committed = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: '正在提交构建文件',
@@ -411,11 +444,15 @@ async function offerCommit(codeFolderPath: string, outcomes: AppBuildOutcome[]):
       },
       async (progress) => {
         progress.report({ message: '正在执行 git add 和 git commit...' });
-        await gitService.commitPaths(codeFolderPath, commitMessage, appFolderPaths);
+        return gitService.commitPaths(codeFolderPath, commitMessage, appFolderPaths);
       }
     );
 
-    vscode.window.showInformationMessage(`${summary}\n应用文件已提交，提交信息：${commitMessage}`);
+    if (committed) {
+      vscode.window.showInformationMessage(`${summary}\n应用文件已提交，提交信息：${commitMessage}`);
+    } else {
+      vscode.window.showInformationMessage(`${summary}\n本次构建没有产生新的文件变更，无需提交。`);
+    }
   } catch (error) {
     vscode.window.showWarningMessage(
       `${summary}\nGit 初始化或提交失败: ${error instanceof Error ? error.message : String(error)}`,

@@ -19,15 +19,51 @@ export class GitService {
         cwd: repositoryPath,
         maxBuffer: 1024 * 1024
       });
-      return path.resolve(stdout.trim()) === path.resolve(repositoryPath) ? 'own' : 'parent';
+      const topLevel = stdout.trim();
+      const isOwn = this.normalizePathForCompare(topLevel) === this.normalizePathForCompare(repositoryPath);
+      if (!isOwn) {
+        console.warn(`Git 仓库根与目标目录不一致: toplevel=${topLevel}, repositoryPath=${repositoryPath}`);
+      }
+      return isOwn ? 'own' : 'parent';
     } catch {
       return 'none';
     }
   }
 
+  /**
+   * 规范化用于比较的本地路径：展开符号链接/8.3 短路径，Windows 下忽略大小写。
+   * git 返回的仓库根路径可能使用与 VS Code 工作区不同的大小写、盘符或斜杠形式。
+   */
+  private normalizePathForCompare(targetPath: string): string {
+    let resolved = path.resolve(targetPath);
+    try {
+      resolved = fs.realpathSync.native(resolved);
+    } catch {
+      // 路径不存在时使用 resolve 结果。
+    }
+    // Windows 与 macOS 默认文件系统不区分大小写，比较时统一小写。
+    return process.platform === 'win32' || process.platform === 'darwin'
+      ? resolved.toLowerCase()
+      : resolved;
+  }
+
   async hasRepository(repositoryPath: string): Promise<boolean> {
     return (await this.getRepositoryState(repositoryPath)) === 'own';
   }
+
+  /**
+   * 检测本机是否安装并可直接调用 Git 命令。
+   * 未安装 Git 时构建不应再弹出提交确认，避免用户点了提交才看到失败。
+   */
+  async isGitAvailable(): Promise<boolean> {
+    try {
+      await execFileAsync('git', ['--version'], { maxBuffer: 1024 * 1024 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private getRelativePath(repositoryPath: string, targetFolderPath?: string): string {
     const target = targetFolderPath
       ? path.relative(repositoryPath, targetFolderPath) || '.'
@@ -120,16 +156,18 @@ export class GitService {
    * 初始化 Git 仓库并提交指定路径（可以是多个应用目录）。
    *
    * 与 initAndCommit 的区别是接受多个目标目录,用于“从氚云构建”一次勾选多个应用的场景。
-   * 根目录的 .gitignore、cmax.json、README.md 会一并纳入,但不暂存其他应用目录。
+   * 只提交本次构建的应用目录（以及根目录 .gitignore、cmax.json、README.md），
+   * 暂存区里其他应用或文件不会被连带提交。
    * @param repositoryPath 仓库根目录
    * @param commitMessage 提交信息
    * @param targetFolderPaths 本次要提交的应用目录
+   * @returns 是否实际产生了新的提交；本次路径没有变更时返回 false（不视为失败）
    */
   async commitPaths(
     repositoryPath: string,
     commitMessage: string,
     targetFolderPaths: string[]
-  ): Promise<void> {
+  ): Promise<boolean> {
     const repositoryState = await this.getRepositoryState(repositoryPath);
     // 目录位于其他 Git 仓库内时不要凭空 git init 出嵌套仓库,直接提示用户。
     if (repositoryState === 'parent') {
@@ -152,37 +190,38 @@ export class GitService {
       ...targets
     ]);
 
-    const { stdout } = await execFileAsync(
-      'git',
-      ['diff', '--cached', '--name-only'],
-      { cwd: repositoryPath, maxBuffer: 1024 * 1024 * 10 }
-    );
-    const unrelatedPaths = stdout
-      .split(/\r?\n/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .filter((item) => {
-        const normalized = item.replace(/\\/g, '/');
-        return !Array.from(allowedPaths).some((allowed) => (
-          normalized === allowed || (allowed !== '.gitignore' && normalized.startsWith(`${allowed}/`))
-        ));
-      });
-    if (unrelatedPaths.length > 0) {
-      throw new Error(
-        `检测到其他路径已有暂存变更,为避免误提交已停止本次 Git 提交:\n${unrelatedPaths.join('\n')}\n`
-        + '可先执行 git restore --staged <路径> 取消暂存后重试。'
-      );
-    }
-
     // README.md 等文件由插件生成,写入失败时不应阻塞 Git 提交。
     const addPaths = Array.from(allowedPaths).filter((item) => (
       item !== '.' && fs.existsSync(path.join(repositoryPath, item))
     ));
     if (addPaths.length === 0) {
-      return;
+      return false;
     }
     await this.runGit(['add', '--', ...addPaths], repositoryPath);
-    await this.runGit(['commit', '-m', commitMessage], repositoryPath);
+
+    // 以实际暂存的变更文件作为提交范围：空应用目录不会进入索引，直接传给 git commit 会因 pathspec 不存在导致整次提交失败。
+    const changedPaths = await this.getStagedChangedPaths(repositoryPath, addPaths);
+    if (changedPaths.length === 0) {
+      return false;
+    }
+
+    // 限定提交本次构建相关的路径：暂存区里其他应用或文件即使已暂存，也不会被一并提交。
+    await this.runGit(['commit', '-m', commitMessage, '--', ...changedPaths], repositoryPath);
+    return true;
+  }
+
+  /**
+   * 获取指定路径在暂存区中的实际变更文件列表。
+   * 使用 -z 以 NUL 分隔，避免中文、空格等文件名被转义或拆分；
+   * 没有变更时返回空数组，空目录不会出现在结果中。
+   */
+  private async getStagedChangedPaths(repositoryPath: string, paths: string[]): Promise<string[]> {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['diff', '--cached', '--name-only', '-z', '--', ...paths],
+      { cwd: repositoryPath, maxBuffer: 1024 * 1024 * 10 }
+    );
+    return stdout.split('\0').filter((item) => item.length > 0);
   }
 
   /**

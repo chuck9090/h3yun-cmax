@@ -10,16 +10,23 @@ export function calculateMD5(content: string): string {
 }
 
 /**
+ * 统一换行符,避免本地 CRLF 与远程 LF 被误判为代码改动
+ */
+function normalizeNewlines(content: string): string {
+  return content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+/**
  * 比较两个字符串是否相同
  * @param content1 第一个字符串
  * @param content2 第二个字符串
  * @returns 是否相同
  */
 export function isContentDifferent(content1: string, content2: string): boolean {
-  // 去除首尾空白后比较
-  const normalized1 = content1.trim();
-  const normalized2 = content2.trim();
-  
+  // 统一换行符并去除首尾空白后比较
+  const normalized1 = normalizeNewlines(content1).trim();
+  const normalized2 = normalizeNewlines(content2).trim();
+
   return normalized1 !== normalized2;
 }
 
@@ -34,24 +41,64 @@ export function hasFileConflict(localContent: string, remoteContent: string): bo
 }
 
 /**
- * 计算两个数组的 LCS（最长公共子序列）长度表
+ * 计算两个数组的 LCS（最长公共子序列）长度。
+ * 只保留上一行和当前行,内存占用与较短数组的长度成正比。
  */
-function buildLCSTable(a: string[], b: string[]): number[][] {
-  const m = a.length;
-  const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+function computeLcsLength(a: string[], b: string[]): number {
+  const rowLength = b.length;
+  let previous = new Array<number>(rowLength + 1).fill(0);
+  let current = new Array<number>(rowLength + 1).fill(0);
 
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
+  for (let i = 1; i <= a.length; i++) {
+    current[0] = 0;
+    for (let j = 1; j <= rowLength; j++) {
       if (a[i - 1] === b[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
+        current[j] = previous[j - 1] + 1;
       } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+        current[j] = Math.max(previous[j], current[j - 1]);
       }
+    }
+
+    const swap = previous;
+    previous = current;
+    current = swap;
+  }
+
+  return previous[rowLength];
+}
+
+/**
+ * 允许建立 LCS 表的最大格子数。
+ * 超过后改用行频次估算,避免几千行的代码文件把内存和 CPU 拖垮。
+ */
+const MAX_DP_CELLS = 4_000_000;
+
+/**
+ * 大文件兜底:按行出现次数配对估算新增/删除行数。
+ * 结果不是严格 LCS,但足以反映改动规模,时间和内存都是线性的。
+ */
+function estimateDiffCounts(
+  localLines: string[],
+  remoteLines: string[]
+): { added: number; removed: number } {
+  const counter = new Map<string, number>();
+  for (const line of localLines) {
+    counter.set(line, (counter.get(line) ?? 0) + 1);
+  }
+
+  let matched = 0;
+  for (const line of remoteLines) {
+    const remaining = counter.get(line) ?? 0;
+    if (remaining > 0) {
+      counter.set(line, remaining - 1);
+      matched++;
     }
   }
 
-  return dp;
+  return {
+    added: remoteLines.length - matched,
+    removed: localLines.length - matched
+  };
 }
 
 /**
@@ -61,12 +108,44 @@ function buildLCSTable(a: string[], b: string[]): number[][] {
  * @returns { added: 远程新增行数, removed: 本地删除行数 }
  */
 function diffLines(localLines: string[], remoteLines: string[]): { added: number; removed: number } {
-  const dp = buildLCSTable(localLines, remoteLines);
-  const lcsLength = dp[localLines.length][remoteLines.length];
+  // 先掐掉公共前缀和后缀。真实改动通常只集中在少数几行,
+  // 这一步能把绝大多数文件压到很小的规模,避免为整份相同代码建表。
+  let head = 0;
+  while (
+    head < localLines.length &&
+    head < remoteLines.length &&
+    localLines[head] === remoteLines[head]
+  ) {
+    head++;
+  }
+
+  let localTail = localLines.length;
+  let remoteTail = remoteLines.length;
+  while (
+    localTail > head &&
+    remoteTail > head &&
+    localLines[localTail - 1] === remoteLines[remoteTail - 1]
+  ) {
+    localTail--;
+    remoteTail--;
+  }
+
+  const localMiddle = localLines.slice(head, localTail);
+  const remoteMiddle = remoteLines.slice(head, remoteTail);
+
+  if (localMiddle.length === 0 || remoteMiddle.length === 0) {
+    return { added: remoteMiddle.length, removed: localMiddle.length };
+  }
+
+  if (localMiddle.length * remoteMiddle.length > MAX_DP_CELLS) {
+    return estimateDiffCounts(localMiddle, remoteMiddle);
+  }
+
+  const lcsLength = computeLcsLength(localMiddle, remoteMiddle);
 
   return {
-    added: remoteLines.length - lcsLength,
-    removed: localLines.length - lcsLength
+    added: remoteMiddle.length - lcsLength,
+    removed: localMiddle.length - lcsLength
   };
 }
 
@@ -82,8 +161,8 @@ export function generateDiffReport(
   remoteContent: string,
   filename: string
 ): DiffReport {
-  const localLines = localContent.split('\n');
-  const remoteLines = remoteContent.split('\n');
+  const localLines = normalizeNewlines(localContent).split('\n');
+  const remoteLines = normalizeNewlines(remoteContent).split('\n');
 
   const { added, removed } = diffLines(localLines, remoteLines);
 

@@ -10,6 +10,7 @@ import { handleQueryFormName } from './commands/queryFormName';
 import { fileService } from './services/fileService';
 import { registerH3yunFrontendApiProvider } from './providers/h3yunFrontendApiProvider';
 import { registerH3yunBackendApiProvider } from './providers/h3yunBackendApiProvider';
+import { registerDiffPreviewSupport, disposeAllDiffPreviews } from './ui/diffPreview';
 
 /**
  * 插件激活时调用
@@ -20,6 +21,7 @@ export function activate(context: vscode.ExtensionContext) {
   fileService.setExtensionVersion(context.extension.packageJSON.version);
   registerH3yunFrontendApiProvider(context);
   registerH3yunBackendApiProvider(context);
+  context.subscriptions.push(...registerDiffPreviewSupport());
 
   // 注册"从氚云构建项目"命令
   const buildProjectCommand = vscode.commands.registerCommand(
@@ -175,5 +177,6 @@ export function activate(context: vscode.ExtensionContext) {
  * 插件停用时调用
  */
 export function deactivate() {
+  disposeAllDiffPreviews();
   console.log('H3Yun CMax 插件已停用');
 }

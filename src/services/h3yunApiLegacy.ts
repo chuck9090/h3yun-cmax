@@ -232,12 +232,11 @@ export class H3YunLegacyApiService {
   /**
    * 按应用编码确认应用是否存在。
    *
-   * 应用列表接口可能不完整(主接口不可用时会退化为站内消息,只包含产生过消息的应用),
-   * 所以列表里查不到时,继续用功能节点接口(/v1/functionnode/children, parentCode=appCode)
-   * 直接验证:该接口能正常返回(即使没有子节点)即说明编码对应一个有效应用。
+   * 先查应用列表取名称；列表里查不到时,继续用功能节点接口(/v1/functionnode/children, parentCode=appCode)
+   * 验证。实测该接口对任意编码都返回成功,因此只有返回非空节点时才认为编码有效。
    *
    * @param appCode 应用编码
-   * @returns resolved 应用信息;existNoName 编码有效但拿不到应用名称;undefined 编码无效
+   * @returns resolved 应用信息;existNoName 编码有效但拿不到应用名称;undefined 编码无效或接口请求失败
    */
   async resolveApplication(
     appCode: string
@@ -250,14 +249,21 @@ export class H3YunLegacyApiService {
     try {
       const application = await this.getApplicationFromList(code);
       return { status: 'resolved', application };
-    } catch {
+    } catch (error) {
       // 列表里没有该应用时继续用功能节点接口验证,不直接判为不存在。
+      console.warn(`应用列表未匹配编码 ${code}: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     try {
-      // 功能节点接口按 parentCode=应用编码查询:能正常返回即说明编码对应有效应用。
+      // 功能节点接口按 parentCode=应用编码查询。实测该接口对任意编码都返回成功，
+      // 空节点列表不能证明编码对应有效应用，只有返回节点时才认为编码有效。
+      const nodes = await this.getFunctionNodes(code);
+      if (nodes.length === 0) {
+        console.warn(`功能节点接口未返回节点，按无效编码处理: ${code}`);
+        return undefined;
+      }
+      console.warn(`编码不在应用列表中，功能节点接口返回 ${nodes.length} 个节点，按有效编码处理: ${code}`);
       // 该接口不返回应用名称,不能拿编码冒充名称写入目录。
-      await this.getFunctionNodes(code);
       return { status: 'existNoName' };
     } catch (error) {
       console.warn(`验证应用编码失败: ${code} - ${error instanceof Error ? error.message : String(error)}`);

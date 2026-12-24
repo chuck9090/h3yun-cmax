@@ -39,7 +39,7 @@ export function parseApplications(response: FunctionNodeAppListResponse): H3Appl
     seenCodes.add(appCode);
     applications.push({
       appCode,
-      appName: item.displayName || appCode,
+      appName: String(item.displayName ?? '').trim() || appCode,
       description: item.summary || undefined
     });
   }
@@ -122,10 +122,12 @@ export function parseApplication(response: FunctionNodeAppListResponse, appCode:
     throw new Error(`未找到应用编码: ${appCode}`);
   }
 
+  // 返回干净编码,避免把接口里的空白字符写进 cmax.json 或用于后续请求。
+  // 应用名缺失时与 parseApplications 保持一致，回退为应用编码，避免目录名无法生成。
+  const cleanCode = String(application.appCode || application.code || '').replace(/\s+/g, '');
   return {
-    // 返回干净编码,避免把接口里的空白字符写进 cmax.json 或用于后续请求。
-    appCode: String(application.appCode || application.code || '').replace(/\s+/g, ''),
-    appName: application.displayName,
+    appCode: cleanCode,
+    appName: String(application.displayName ?? '').trim() || cleanCode,
     description: application.summary || undefined
   };
 }

@@ -235,6 +235,9 @@ export function showBuildWizard(options: BuildWizardFormOptions): Promise<BuildW
           const engineCode = typeof message.engineCode === 'string' ? message.engineCode.trim() : '';
           const h3Token = typeof message.h3Token === 'string' ? message.h3Token.trim() : '';
           const requested: unknown[] = Array.isArray(message.appCodes) ? message.appCodes : [];
+          const rawRequested: unknown[] = Array.isArray(message.rawAppCodes) ? message.rawAppCodes : requested;
+          console.log('向导收到应用编码（Webview 输入框原文）:', JSON.stringify(rawRequested));
+          console.log('向导收到应用编码（发送后的值）:', JSON.stringify(requested));
           const appCodes = Array.from(new Set(
             requested
               .filter((code): code is string => typeof code === 'string')
@@ -1070,10 +1073,9 @@ function getWebviewContent(options: BuildWizardFormOptions): string {
             return checkboxes().filter((checkbox) => checkbox.checked).map((checkbox) => checkbox.value);
         }
 
-        // 规范化编码:去掉所有空白字符与零宽字符(空格、换行、制表符、零宽空格等)。
-        // 从表格或聊天工具复制编码时容易带上这些不可见字符,去掉后再比对可避免误判"编码不存在"。
+        // 注意：这里是拼进 Webview 的模板字符串，正则里的反斜杠必须双写，否则反斜杠加 s 会被模板字符串解释成字母 s。
         function normalizeCode(value) {
-            return String(value || '').replace(/[\s\u200b-\u200d\ufeff]+/g, '');
+            return String(value || '').replace(/[\\s\\u200b-\\u200d\\ufeff]+/g, '');
         }
 
         // 读取所有手工输入行的值(按出现顺序、去空、去重)。
@@ -1637,6 +1639,10 @@ function getWebviewContent(options: BuildWizardFormOptions): string {
                 }
                 return;
             }
+            // 保留输入框原文，仅用于日志排查编码字符差异（normalizeCode 会去掉空白和零宽字符）。
+            const rawAppCodes = manualEntry
+                ? Array.from(manualRows.querySelectorAll('.manual-code-input')).map((input) => input.value)
+                : appCodes;
             // 手工模式下编码必须来自第一步查询到的列表,避免填错后才发现。
             // 但列表走站内消息兜底时不完整,不能用它硬性拦截,交给后端按编码确认。
             if (manualEntry && listComplete && knownCodes.size > 0) {
@@ -1673,7 +1679,8 @@ function getWebviewContent(options: BuildWizardFormOptions): string {
                 command: 'start',
                 engineCode: engineCodeInput.value.trim(),
                 h3Token: h3TokenInput.value.trim(),
-                appCodes
+                appCodes,
+                rawAppCodes
             });
         });
 
@@ -1702,6 +1709,11 @@ function getWebviewContent(options: BuildWizardFormOptions): string {
                     setMode(requireManual, message.duplicateNames, message.maxApps, apps.length);
                     if (apps.length === 0) {
                         showQueryError('未查询到应用列表。可直接在下方填写应用编码，插件会按编码逐个确认。');
+                    } else if (message.listComplete === false) {
+                        // 应用列表接口失败时会退回站内消息兜底，列表可能很小或不完整，明确提示便于排查 Token/接口问题。
+                        modeTip.textContent = (modeTip.textContent ? modeTip.textContent + ' ' : '')
+                            + '应用列表来自站内消息兜底（共 ' + apps.length + ' 个，可能不完整）。';
+                        modeTip.classList.add('show');
                     }
                     break;
                 }
