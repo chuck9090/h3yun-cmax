@@ -16,7 +16,7 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 - `h3yun-cmax.syncAutomation`：分项同步，仅同步自动化配置（`automation.md`）。
 - `h3yun-cmax.syncBusinessRule`：分项同步，仅同步业务规则（`business-rule.md`）。业务规则仅老版本氚云支持，新版氚云已禁用，因此不包含在“从氚云构建”和“从氚云同步”中。
 - `h3yun-cmax.syncWorkflow`：分项同步，仅同步流程设计（`workflow.md`）。
-- `h3yun-cmax.updateProjectToken`：更新“氚云代码”目录共用的 Token。
+- `h3yun-cmax.updateProjectToken`：更新“氚云代码”目录共用的 Token。保存前用 `readEngineCodeFromToken()` 校验 Token 属于根 `cmax.json` 配置的企业，不一致时不保存并提示。
 - `h3yun-cmax.queryFormName`：根据表单或子表编码查询所属表单名称。
 
 其中 `h3yun-cmax.syncFormDesign`、`h3yun-cmax.syncCode`、`h3yun-cmax.syncAutomation`、`h3yun-cmax.syncWorkflow`、`h3yun-cmax.syncBusinessRule` 五项通过 `contributes.submenus` 组合为“从氚云分项同步”子菜单，在资源管理器选中文件夹时可用（右键菜单与命令面板均会显示）。`h3yun-cmax.syncAllApps` 在右键菜单和命令面板中均可用，右键菜单显示为“从氚云批量同步”。
@@ -83,7 +83,7 @@ h3yun-cmax/
 - Token 失效时停止整批构建，保留已完成的应用结果。
 - `systemUserId` 在本次构建中查询一次后供所有应用复用；`companyName` 由 `ensureCompanyName()` 按需补查。
 
-构建命令如果发现当前工作区就是“氚云代码”目录且已有根配置,会从根 `cmax.json` 和 `.h3token` 预填根级共享的企业引擎编码与 Token,并把 enginecode 设为只读。Token 保持可编辑;Token 验证失败时向导不关闭,用户可替换 Token 后重新查询。一个“氚云代码”工作区只使用一个根级企业引擎编码。若根配置缺少 `systemUserId`，本次构建会查询一次并写入。
+构建命令如果发现当前工作区就是“氚云代码”目录且已有根配置,会从根 `cmax.json` 和 `.h3token` 预填根级共享的企业引擎编码与 Token,并把 enginecode 设为只读。Token 保持可编辑;Token 验证失败时向导不关闭,用户可替换 Token 后重新查询。点击“查询应用”和开始构建前都会先用 `readEngineCodeFromToken()` 校验 Token 的 `enginecode` 与所填 engineCode 是否一致,不一致时提示重新输入本项目的 Token,避免把其他企业的应用构建进当前项目。一个“氚云代码”工作区只使用一个根级企业引擎编码。若根配置缺少 `systemUserId`，本次构建会查询一次并写入。
 
 企业名称 `companyName` 由 `src/services/companyNameService.ts` 的 `ensureCompanyName()` 统一维护,构建和同步开始时各调用一次:根 `cmax.json` 已有该字段时直接复用,不发请求;为空时才调用 `POST /Console/Systemintergration/OnAction`（`ActionName: GetCompanyDevelopmentInfo`）查询一次并写入。企业名称注册后基本不变,不要改成每次构建/同步都请求。接口失败或未返回名称时保持缺失,下次再补查;手工填写的值不会被覆盖。
 
@@ -124,9 +124,9 @@ h3yun-cmax/
 1. 从右键菜单传入的文件夹或当前编辑器推断应用目录；批量同步则直接从 `cmax.json` 中的应用后缀定位目录。
 2. 检查“氚云代码”目录下是否存在根 `cmax.json`,并从应用目录后缀定位当前应用配置。
 3. 读取根 `cmax.json` 中的共享配置和当前应用配置,并根据根级 `h3yunApiVersion` 选择氚云接口版本。
-4. 根级 `engineCode` 缺失时提示用户补充并写回根 `cmax.json`;Token 缺失或失效时提示用户重新输入。
-5. 拉取氚云最新应用名和表单列表（`automation`、`workflow`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。
-6. 同步应用文件夹名；处理结构的范围还会同步表单文件夹名。
+4. 根级 `engineCode` 缺失时提示用户补充并写回根 `cmax.json`;Token 缺失或失效时提示用户重新输入。读到 Token 后会解析 JWT 中的 `enginecode`（`src/utils/tokenUtils.ts` 的 `readEngineCodeFromToken()`）并与根配置比对；不一致时提示用户重新输入本项目的 Token，输入后仍不一致则停止同步。解析失败（非 JWT）时跳过该校验，仍以接口结果为准。
+5. 拉取氚云最新应用名和表单列表（`automation`、`workflow`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。应用名以接口返回为准；接口暂时查不到名称时只提示一次警告并保留本地名称继续同步，不中断流程（名称只影响目录名）。
+6. 同步应用文件夹名；处理结构的范围还会同步表单文件夹名。同步开始时与 Token 失效重试后会各更新一次名称，两次调用失败都不终止同步。
 7. 整体同步先调用自动化接口确认远端自动化配置可用；自动化请求失败时在写入表单文件前终止本次同步，避免形成部分同步结果。同时按表单列表拉取流程设计。分项 `automation` 仍在获取表单列表前单独调用该接口；`workflow` 不获取表单列表，直接按本地已有表单目录逐批请求流程设计；`businessRule` 同理，直接按本地已有表单目录逐批请求业务规则。
 8. 按 `scope` 获取远端表单设计或代码（`getFormCodes`），不请求范围外的接口；返回值按固定键顺序构造。
 9. 检测本次范围内本地文件与远端文件是否存在差异。
@@ -256,9 +256,10 @@ src/services/h3yunApi.ts
 
 主要职责：
 
-- 设置和缓存全局 Token 与 `enginecode`,并在请求 Headers 中携带二者。
+- 设置和缓存全局 Token 与 `enginecode`,并在请求 Headers 中携带二者。Token 所属企业与项目配置是否一致由调用方在请求前用 `readEngineCodeFromToken()` 校验，避免用其他企业的 Token 请求出空应用/空表单。
 - 获取应用信息与应用列表。`getApplicationsWithSource()` 优先调用 `/v1/functionnode/app/list`；该接口失败或返回空时回退到 `/v1/toolkit/internalmessage/list`，按站内消息中的 `appCode`/`appName` 去重提取应用（站内消息只能覆盖产生过消息的应用，仅作兜底），返回值同时带 `source` 标记列表是否完整。
-- 按应用编码确认应用是否存在：`resolveApplication()` 先查应用列表取名称；列表里没有时再用 `/v1/functionnode/children`（`parentCode=appCode`）验证，空节点视为无效（该接口对任意编码都返回成功）。返回 `resolved`（存在且有名称）、`existNoName`（存在但拿不到名称）或 `undefined`（无效或接口异常）。`undefined` 与 `existNoName` 都按失败处理，不使用本地 `cmax.json` 中的旧名称，也不使用应用编码作为文件夹名；应用名称始终以接口返回的最新名称为准。
+- `getApplication(appCode)` 按编码取应用名称：先查应用列表，列表里没有该编码时（例如部分自定义应用只出现在站内消息中）再用 `/v1/toolkit/internalmessage/list` 按编码匹配名称；两个接口都查不到才报错。
+- 按应用编码确认应用是否存在：`resolveApplication()` 先按上面的方式（应用列表优先、站内消息补齐名称）取名称；仍查不到时再用 `/v1/functionnode/children`（`parentCode=appCode`）验证，空节点视为无效（该接口对任意编码都返回成功）。返回 `resolved`（存在且有名称）、`existNoName`（存在但拿不到名称）或 `undefined`（无效或接口异常）。`undefined` 与 `existNoName` 都按失败处理，不使用本地 `cmax.json` 中的旧名称，也不使用应用编码作为文件夹名；应用名称始终以接口返回的最新名称为准。
 - 获取应用下的功能节点和表单列表,应用菜单只调用一次 `children` 接口,按节点间的 `parentCode` 关系识别分组节点并还原菜单树,再按接口返回顺序深度优先展开,得到与氚云应用菜单一致的表单顺序和分组名称。
 - 判断功能节点是否是表单。
 - 获取字段设计数据。
@@ -418,7 +419,7 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 - 列表按 `state` 区分“新应用”和“已构建”，已构建的显示本地表单数量，**默认全部不勾选**，支持全选/取消全选。
 - 应用重名或数量超过 `maxMultiSelectApps`（默认 20）时，不展示多选列表，改为“填写应用编码”模式：默认为一行带序号的输入框，点“+”增行、点“−”删行；输入时用第一步查到的 `knownCodes` 即时校验（按 `normalizeCode` 去掉空白后比对），未匹配/重复标红；点击构建时校验每一行必填，列表完整时还要求编码必须命中列表。
 - 应用列表接口 `/v1/functionnode/app/list` 失败时会回退到 `/v1/toolkit/internalmessage/list`，该兜底只覆盖产生过消息的应用，因此 `getApplicationsWithSource()` 会返回 `source`，前端据 `listComplete` 决定是否用列表硬校验编码。
-- 编码是否真实存在由 `h3yunApi.resolveApplication(appCode)` 判断：先查应用列表取名称，列表里没有时再调用 `/v1/functionnode/children`（`parentCode=appCode`），返回空节点按无效编码处理。返回三种结果：`resolved`（存在且拿到名称）、`existNoName`（编码有效但拿不到名称）、`undefined`（编码无效或接口异常）。**`undefined` 与 `existNoName` 均按失败处理**，不会用应用编码充当文件夹名，也不会使用本地 `cmax.json` 中的旧名称兜底（应用在氚云上可能已改名）。构建和同步都以接口返回的最新名称为准，应用改名后 `createAppFolder()` / `syncAppFolderName()` 会重命名本地目录并更新 `cmax.json`。不会用相近编码替代用户输入的编码，构建前会记录 Webview 原始编码、应用列表编码和解析结果日志，便于核对字符是否一致。
+- 编码是否真实存在由 `h3yunApi.resolveApplication(appCode)` 判断：先查应用列表取名称（列表缺失时用站内消息补齐名称），仍查不到时再调用 `/v1/functionnode/children`（`parentCode=appCode`），返回空节点按无效编码处理。返回三种结果：`resolved`（存在且拿到名称）、`existNoName`（编码有效但拿不到名称）、`undefined`（编码无效或接口异常）。**`undefined` 与 `existNoName` 均按失败处理**，不会用应用编码充当文件夹名，也不会使用本地 `cmax.json` 中的旧名称兜底（应用在氚云上可能已改名）。构建和同步都以接口返回的最新名称为准，应用改名后 `createAppFolder()` / `syncAppFolderName()` 会重命名本地目录并更新 `cmax.json`。同步时名称接口失败只提示一次警告并保留本地名称继续，不中断同步；构建时取不到名称仍按失败处理。不会用相近编码替代用户输入的编码，构建前会记录 Webview 原始编码、应用列表编码和解析结果日志，便于核对字符是否一致。
 - 第二步点“构建勾选应用”（手工模式下为“构建指定应用”）后按选定顺序调用 `run`，在同一窗口展示每个应用的状态、当前步骤和日志。结果条目放在独立的 `#resultList`，不随多选/手工模式切换而隐藏。
 - 构建开始后收起第一步（`#paramSection`），只保留进度、结果和“关闭”按钮；“关闭”在构建结束后等同于“完成”，直接进入 Git 提交确认。
 - 窗口关闭时把 `isCancelled` 置为 `true`，停止后续应用与当前应用剩余的表单请求；支持回到参数页重新查询。
@@ -537,6 +538,15 @@ HTTP 请求工具。
 - 封装 GET 请求。
 - 封装 POST 请求。
 - 解析 JSON 响应。
+
+### `src/utils/tokenUtils.ts`
+
+Token 辅助工具。
+
+主要职责：
+
+- `readEngineCodeFromToken()`：解码 h3_token（JWT）负载中的 `enginecode`，用于构建和同步前比对 Token 所属企业与 `cmax.json` 中的 engineCode 是否一致。
+- 只解析负载、不校验签名；非 JWT 或解析失败时返回 `undefined`，由接口结果决定 Token 是否有效，不额外阻塞流程。
 
 ### `src/types/index.ts`
 

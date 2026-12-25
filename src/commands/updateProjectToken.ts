@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { fileService } from '../services/fileService';
 import { CODE_FOLDER_NAME, getCodeFolderPath } from '../utils/folderUtils';
+import { readEngineCodeFromToken } from '../utils/tokenUtils';
 
 /**
  * 获取更新 Token 时使用的项目目录
@@ -75,6 +76,23 @@ export async function handleUpdateProjectToken(uri?: vscode.Uri): Promise<void> 
 
   if (!token) {
     return;
+  }
+
+  // 避免把其他企业的 Token 保存进本项目：Token 的 enginecode 必须与根 cmax.json 一致。
+  const tokenEngineCode = readEngineCodeFromToken(token);
+  if (tokenEngineCode) {
+    try {
+      const expectedEngineCode = fileService.readWorkspaceConfig(codeFolderPath).engineCode?.trim();
+      if (expectedEngineCode && tokenEngineCode !== expectedEngineCode) {
+        vscode.window.showErrorMessage(
+          '输入的 Token 属于其他企业，与当前项目的企业引擎编码不一致，未保存。\n'
+          + '请登录本项目对应的氚云企业后重新复制 h3_token。'
+        );
+        return;
+      }
+    } catch {
+      // 读取配置失败时保持原有保存逻辑，由后续同步校验兜底。
+    }
   }
 
   try {

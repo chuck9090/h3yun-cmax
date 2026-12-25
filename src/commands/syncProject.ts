@@ -13,6 +13,7 @@ import { buildFolderName, CODE_FOLDER_NAME, folderExists, listSubfolders } from 
 import { mapWithConcurrency } from '../utils/promiseUtils';
 import { FORM_REQUEST_CONCURRENCY, BUSINESS_RULE_REQUEST_BATCH_SIZE } from '../constants/concurrency';
 import { hasFileConflict, generateDiffReport } from '../utils/diffUtils';
+import { readEngineCodeFromToken } from '../utils/tokenUtils';
 import { showDiffPreview } from '../ui/diffPreview';
 import { promptForUpdateGuide } from '../ui/updateGuide';
 import { 
@@ -723,6 +724,32 @@ export async function handleSyncProject(
     h3Token = token;
   }
 
+  // Token 可能来自其他企业（例如从其他项目的“氚云代码”目录复制了 .h3token）。
+  // 提前解码 JWT 中的 enginecode 比对，避免用其他企业的 Token 继续同步；
+  // 否则接口会返回其他企业的空应用/空表单，可能被误判为“应用下没有表单”。
+  const tokenEngineCode = readEngineCodeFromToken(h3Token);
+  if (tokenEngineCode && engineCode && tokenEngineCode !== engineCode) {
+    throwIfCancelled();
+    const newToken = await promptForTokenWithProjectInfo(
+      '当前 .h3token 属于其他企业，与项目 cmax.json 中的企业引擎编码不一致。\n'
+      + '请重新输入本项目的 h3_token（需属于当前企业），避免按其他企业的数据同步或清理本地文件。'
+    );
+    if (!newToken) {
+      reportInfo('已取消同步');
+      if (options.codeFolderPath) {
+        throw new SyncCancelledError('已取消同步', true);
+      }
+      return;
+    }
+    const newTokenEngineCode = readEngineCodeFromToken(newToken);
+    if (newTokenEngineCode && newTokenEngineCode !== engineCode) {
+      throw new Error('新输入的 Token 仍属于其他企业，与当前项目的企业引擎编码不一致，已停止同步');
+    }
+    fileService.saveToken(codeFolderPath, newToken);
+    fileService.ensureGitIgnore(codeFolderPath);
+    h3Token = newToken;
+  }
+
   // 设置认证信息
   throwIfCancelled();
   h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
@@ -732,11 +759,19 @@ export async function handleSyncProject(
   // 同步时根 cmax.json 已存在，补查不会产生额外配置；查询失败保持缺失，不影响同步。
   await ensureCompanyName(codeFolderPath);
 
-  try {
-    appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
-  } catch (error) {
-    reportWarning(`获取或更新应用名称失败: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  // 应用名称更新失败不应中断同步：名称只影响目录名，接口暂时查不到时保留本地名称并提示一次。
+  let appNameWarningShown = false;
+  const updateAppFolderName = async (): Promise<void> => {
+    try {
+      appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
+    } catch (error) {
+      if (!appNameWarningShown) {
+        appNameWarningShown = true;
+        reportWarning(`获取或更新应用名称失败: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  };
+  await updateAppFolderName();
 
   // 显示进度条。整体同步保持原有标题,分项同步在标题中标明范围。
   const scopeLabel = getScopeLabel(scope);
@@ -930,7 +965,7 @@ export async function handleSyncProject(
           }
         }
 
-        appFolderPath = await syncAppFolderName(appFolderPath, codeFolderPath, appSuffix, config, workspaceConfig);
+        await updateAppFolderName();
         throwIfCancelled();
         const loadFormFailures = h3yunApi.consumeLoadFormFailures();
 

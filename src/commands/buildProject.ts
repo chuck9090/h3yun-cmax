@@ -10,6 +10,7 @@ import { buildSingleApp, BuildAppResult } from '../services/appBuildService';
 import { showBuildWizard, BuildWizardApp, BuildWizardRunContext } from '../ui/buildWizardForm';
 import { CmaxConfig } from '../types';
 import { CODE_FOLDER_NAME, createFolder, getCodeFolderPath } from '../utils/folderUtils';
+import { readEngineCodeFromToken } from '../utils/tokenUtils';
 
 /**
  * 单个应用的构建结果,供最终汇总和 Git 提交使用。
@@ -122,6 +123,12 @@ export async function handleBuildProject(): Promise<void> {
 
     async listApps(engineCode, h3Token) {
       console.log(`构建查询应用: token指纹=${tokenFingerprint(h3Token)}, engineCode=${engineCode}`);
+      // Token 可能来自其他企业（例如从其他项目的 .h3token 复制而来）。
+      // 提前比对 JWT 中的 enginecode，避免把其他企业的应用构建进当前项目。
+      const tokenEngineCode = readEngineCodeFromToken(h3Token);
+      if (tokenEngineCode && tokenEngineCode !== engineCode.trim()) {
+        throw new Error('当前 Token 属于其他企业，与填写的企业引擎编码不一致，请重新输入本项目的 h3_token');
+      }
       const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
       h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);
       h3yunApi.setToken(h3Token, engineCode);
@@ -143,6 +150,11 @@ export async function handleBuildProject(): Promise<void> {
     async run(engineCode, h3Token, appCodes, context) {
       console.log(`构建开始: token指纹=${tokenFingerprint(h3Token)}, engineCode=${engineCode}, 应用数=${appCodes.length}`);
       console.log('构建开始收到的应用编码:', JSON.stringify(appCodes));
+      // 开始构建前再校验一次，避免绕过应用列表查询直接开始构建时用错企业的 Token。
+      const tokenEngineCode = readEngineCodeFromToken(h3Token);
+      if (tokenEngineCode && tokenEngineCode !== engineCode.trim()) {
+        throw new Error('当前 Token 属于其他企业，与填写的企业引擎编码不一致，请重新输入本项目的 h3_token');
+      }
       // 重新设置一次认证信息,保证使用本次查询时的 Token 与引擎编码。
       const workspaceConfig = fileService.readWorkspaceConfig(codeFolderPath);
       h3yunApi.setApiVersion(workspaceConfig.h3yunApiVersion);

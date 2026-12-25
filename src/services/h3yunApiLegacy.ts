@@ -54,6 +54,13 @@ import {
 } from '../parsers/listViewDesignerParser';
 
 /**
+ * 统一应用编码比较：接口返回的编码可能带空格或换行，比较前全部去掉。
+ */
+function normalizeAppCodeForCompare(appCode: string): string {
+  return String(appCode ?? '').replace(/\s+/g, '');
+}
+
+/**
  * 氚云老版本 API 基础配置
  */
 const API_BASE_URL = 'https://www.h3yun.com';
@@ -223,17 +230,44 @@ export class H3YunLegacyApiService {
    */
   async getApplication(appCode: string): Promise<H3Application> {
     try {
-      return await this.getApplicationFromList(appCode);
+      return await this.getApplicationFromAnySource(appCode);
     } catch (error) {
       throw new Error(`获取应用信息失败: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
   /**
+   * 从任一可用来源获取应用信息。
+   * 应用节点列表接口可能不包含部分应用(例如自定义应用只出现在站内消息里)，
+   * 列表查不到时再按编码到站内消息列表里匹配名称，两者都没有时才抛错。
+   */
+  private async getApplicationFromAnySource(appCode: string): Promise<H3Application> {
+    const normalized = normalizeAppCodeForCompare(appCode);
+    try {
+      return await this.getApplicationFromList(appCode);
+    } catch (listError) {
+      try {
+        const applications = await this.getApplicationsFromMessages();
+        const matched = applications.find((item) => (
+          normalizeAppCodeForCompare(item.appCode) === normalized
+        ));
+        if (matched) {
+          return matched;
+        }
+      } catch (messageError) {
+        // 站内消息兜底也失败时保留列表接口的原始错误，便于定位 401 等问题。
+        console.warn(`站内消息兜底获取应用信息失败: ${messageError instanceof Error ? messageError.message : String(messageError)}`);
+      }
+      throw listError;
+    }
+  }
+
+  /**
    * 按应用编码确认应用是否存在。
    *
-   * 先查应用列表取名称；列表里查不到时,继续用功能节点接口(/v1/functionnode/children, parentCode=appCode)
-   * 验证。实测该接口对任意编码都返回成功,因此只有返回非空节点时才认为编码有效。
+   * 先查应用列表(列表缺失时用站内消息补齐名称)取名称；仍查不到时,继续用功能节点接口
+   * (/v1/functionnode/children, parentCode=appCode)验证。
+   * 实测该接口对任意编码都返回成功,因此只有返回非空节点时才认为编码有效。
    *
    * @param appCode 应用编码
    * @returns resolved 应用信息;existNoName 编码有效但拿不到应用名称;undefined 编码无效或接口请求失败
@@ -247,10 +281,10 @@ export class H3YunLegacyApiService {
     }
 
     try {
-      const application = await this.getApplicationFromList(code);
+      const application = await this.getApplicationFromAnySource(code);
       return { status: 'resolved', application };
     } catch (error) {
-      // 列表里没有该应用时继续用功能节点接口验证,不直接判为不存在。
+      // 应用列表和站内消息里都没有该应用时继续用功能节点接口验证,不直接判为不存在。
       console.warn(`应用列表未匹配编码 ${code}: ${error instanceof Error ? error.message : String(error)}`);
     }
 
