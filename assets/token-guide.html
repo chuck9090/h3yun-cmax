@@ -219,7 +219,7 @@
     <div class="container">
         <div class="header">
             <h1>🔑 如何获取构建参数</h1>
-            <p>首次构建通常需要 AppCode、enginecode 和 h3_token；已有配置时部分参数会自动带出</p>
+            <p>首次构建需要 enginecode 和 h3_token；查询应用后，应用重名或数量超过 20 个时才需要填写 AppCode</p>
         </div>
 
         <div class="tabs" role="tablist">
@@ -231,7 +231,7 @@
         <div class="content">
             <div class="tab-panel active" id="appCode">
                 <div class="summary">
-                    <strong>AppCode</strong> 是氚云应用编码。插件使用它定位要构建的应用，它不是应用名称。
+                    <strong>AppCode</strong> 是氚云应用编码。构建页面点击“查询应用”后会列出企业下的应用，通常直接勾选应用即可；当应用存在重名，或应用数量超过 20 个时，页面会改为“填写应用编码”模式，此时才需要填写 AppCode。
                 </div>
 
                 <div class="step">
@@ -258,11 +258,11 @@
                         <ol>
                             <li>在应用信息框中找到灰色框内容。</li>
                             <li>选中灰色框中的完整编码并复制。</li>
-                            <li>回到 VSCode，粘贴到构建表单的 <strong>应用编码</strong> 输入框。</li>
+                            <li>回到 VSCode，在构建页面点击“查询应用”；如果页面切换为“填写应用编码”模式，把编码粘贴到对应输入框中。</li>
                         </ol>
                         <div class="field-card">
                             <div class="field-name">填写位置</div>
-                            <div>从氚云构建项目表单中的 <strong>应用编码</strong>。</div>
+                            <div>从氚云构建项目页面查询应用后的“填写应用编码”输入框（仅在应用重名或数量超过 20 个时出现）。</div>
                         </div>
                         <div class="tip">
                             <strong>提示:</strong> 请复制编码值，不要填写应用显示名称。
@@ -318,7 +318,7 @@
 
             <div class="tab-panel" id="h3Token">
                 <div class="summary">
-                    <strong>h3_token</strong> 是当前浏览器登录氚云后的认证 Token。插件会把它保存到“氚云代码”目录下的 <span class="code">.h3token</span>，并自动加入该目录下的 <span class="code">.gitignore</span>。如果当前工作区就是“氚云代码”目录且根目录已有 <span class="code">cmax.json</span> 和 <span class="code">.h3token</span>,构建表单会自动带出 Token,但 Token 始终可以修改。
+                    <strong>h3_token</strong> 是当前浏览器登录氚云后的认证 Token。插件会把它保存到“氚云代码”目录下的 <span class="code">.h3token</span>，并自动加入该目录下的 <span class="code">.gitignore</span>。如果当前工作区就是“氚云代码”目录且根目录已有 <span class="code">cmax.json</span> 和 <span class="code">.h3token</span>,构建表单会自动带出 Token,但 Token 始终可以修改。Token 必须属于当前项目企业，插件会校验 Token 中的 enginecode 与 <span class="code">cmax.json</span> 是否一致。
                 </div>
 
                 <div class="step">
@@ -384,10 +384,10 @@
                         <ol>
                             <li>回到 VSCode 的构建表单。</li>
                              <li>将复制的 Token 粘贴到 <strong>h3_token</strong> 输入框；如果输入框已有自动带出的 Token,确认无误后也可以直接使用。</li>
-                            <li>点击 <strong>开始构建</strong>。</li>
+                            <li>点击“查询应用”，确认应用列表后点击“构建勾选应用”（填写应用编码模式下为“构建指定应用”）。</li>
                         </ol>
                         <div class="warning">
-                             <strong>注意:</strong> Token 有一定有效期。如果构建时验证提示 Token 已失效,当前构建页面不会关闭,直接替换 Token 后再次点击“开始构建”即可；后续同步时提示失效时也请重新获取新的 Token。
+                             <strong>注意:</strong> Token 有一定有效期。如果查询或构建时提示 Token 已失效,当前构建页面不会关闭,直接替换 Token 后再次点击“查询应用”即可；后续同步时提示失效时也请重新获取新的 Token，或右键点击“氚云代码”目录 / 应用文件夹选择“更新氚云 Token”。
                         </div>
                     </div>
                 </div>

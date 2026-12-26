@@ -218,8 +218,9 @@
                         <li>在 VSCode 中打开需要保存氚云代码的工作区文件夹。</li>
                         <li>按 <span class="code">Ctrl+Shift+P</span> 打开命令面板。</li>
                         <li>执行“从氚云构建项目”。</li>
-                        <li>如果当前工作区就是“氚云代码”目录且已有根配置和 Token,构建表单会自动带出根级共享的企业引擎编码和 Token；否则输入应用编码、企业引擎编码和最新的 <span class="code">h3_token</span>。</li>
-                        <li>等待构建完成。工具会自动创建“氚云代码”目录，并把应用放在该目录下。</li>
+                        <li>如果当前工作区就是“氚云代码”目录且已有根配置和 Token,构建表单会自动带出根级共享的企业引擎编码和 Token；否则填写企业引擎编码和最新的 <span class="code">h3_token</span>。</li>
+                        <li>点击“查询应用”后勾选要构建的应用；如果应用重名或数量超过 20 个,页面会改为填写应用编码,按页面提示逐个填写。</li>
+                        <li>点击“构建勾选应用”（或“构建指定应用”）并等待构建完成。工具会自动创建“氚云代码”目录，并把应用放在该目录下。</li>
                     </ol>
                     <div class="tip">
                         <strong>提示:</strong> 本版本不自动迁移旧项目。请重新执行一次“从氚云构建项目”，使用新方案生成项目结构。
@@ -231,33 +232,45 @@
                 <div class="structure-title">更新后的目录结构</div>
                         <pre>工作区/
 └── 氚云代码/
-    ├── cmax.json
-    ├── .h3token
+    ├── README.md                    # 自动生成的项目说明
+    ├── cmax.json                    # 根级配置：所有应用、分组和表单
+    ├── .h3token                     # 统一 Token（不提交 Git）
     ├── .gitignore
-    ├── failed-nodes(应用名称).md
+    ├── failed-nodes(应用名称).md    # 节点获取失败报告（仅失败时生成）
     └── 应用名称(a1a2b3c)/
-        └── 表单名称(f1a2b3c)/</pre>
+        └── 表单名称(f1a2b3c)/
+            ├── fields.md
+            ├── form-frontend.js
+            ├── form-backend.cs
+            ├── list-frontend.js
+            ├── list-backend.cs
+            ├── automation.md
+            ├── workflow.md
+            └── business-rule.md</pre>
                 <div class="tip">
                     <strong>目录后缀说明:</strong> 应用目录后缀以 <span class="code">a</span> 开头,表单目录后缀以 <span class="code">f</span> 开头。默认使用对应编码 MD5 的前 6 位;如发生冲突,工具会自动增加哈希长度。
                 </div>
                 <div class="tip">
-                    <strong>根配置说明:</strong> <span class="code">cmax.json</span> 使用 <span class="code">version: 2</span> 和 <span class="code">apps</span> 结构。根对象统一保存所有应用共用的 <span class="code">engineCode</span>、<span class="code">h3yunApiVersion</span> 和 <span class="code">systemUserId</span>,<span class="code">apps</span> 以应用目录后缀为 key 保存应用编码、名称、表单映射和同步时间。
+                    <strong>根配置说明:</strong> <span class="code">cmax.json</span> 使用 <span class="code">version: 2</span> 和 <span class="code">apps</span> 结构。根对象统一保存所有应用共用的 <span class="code">engineCode</span>、<span class="code">companyName</span>、<span class="code">h3yunApiVersion</span> 和 <span class="code">systemUserId</span>,<span class="code">apps</span> 以应用目录后缀为 key 保存应用编码、名称、表单映射、同步时间和插件版本号。
                 </div>
                 <pre>{
   "version": 2,
   "engineCode": "企业引擎编码",
+  "companyName": "企业名称",
   "h3yunApiVersion": "new",
   "systemUserId": "System用户的ObjectId",
   "apps": {
     "a1a2b3c": {
       "appCode": "应用编码",
       "appName": "应用名称",
+      "lastSyncTime": "最后同步时间（ISO 格式）",
+      "cmaxVersion": "同步时的 CMax 插件版本号",
       "forms": {}
     }
   }
 }</pre>
                 <div class="tip">
-                    <strong>共享参数说明:</strong> <span class="code">systemUserId</span> 仅在根 <span class="code">cmax.json</span> 尚不存在（首次构建）时查询并保存;后续新增应用、同步和表单名称查询均直接复用根级值,不会重复查询。一个“氚云代码”工作区只使用一个根级 <span class="code">engineCode</span> 和接口版本。
+                    <strong>共享参数说明:</strong> 根配置缺少 <span class="code">systemUserId</span> 时,构建会查询一次并写入;已有值时后续新增应用、同步和表单名称查询都直接复用,不会重复查询。一个“氚云代码”工作区只使用一个根级 <span class="code">engineCode</span> 和接口版本。
                 </div>
             </div>
 
@@ -271,7 +284,7 @@
                         <li>在资源管理器中展开“氚云代码”目录。</li>
                         <li>右键点击其中的应用目录，例如“应用名称(a1a2b3c)”。</li>
                         <li>选择“从氚云同步”。</li>
-                        <li>工具会从“氚云代码/.h3token”读取 Token，同步当前应用目录的代码，并同时更新根配置 <span class="code">cmax.json</span>。</li>
+                        <li>工具会从“氚云代码/.h3token”读取 Token，同步当前应用的表单设计、代码、自动化与流程设计，并更新根配置 <span class="code">cmax.json</span>。</li>
                     </ol>
                 </div>
             </div>
@@ -282,8 +295,8 @@
                     Token 和 Git 管理变化
                 </div>
                 <div class="step-content">
-                    <p><span class="code">.h3token</span> 统一保存在“氚云代码”目录，不再放在每个应用目录中。</p>
-                    <p><span class="code">cmax.json</span> 统一保存在“氚云代码”目录,根对象按 <span class="code">version</span>、<span class="code">engineCode</span>、<span class="code">h3yunApiVersion</span>、<span class="code">systemUserId</span>、<span class="code">apps</span> 顺序保存共享参数;应用后缀由 <span class="code">apps</span> 的 key 表示,应用对象不再重复保存 <span class="code">appSuffix</span>。</p>
+                    <p><span class="code">.h3token</span> 统一保存在“氚云代码”目录，不再放在每个应用目录中。工具会校验 Token 所属企业是否与根 <span class="code">cmax.json</span> 中的 <span class="code">engineCode</span> 一致。</p>
+                    <p><span class="code">cmax.json</span> 统一保存在“氚云代码”目录,根对象按 <span class="code">version</span>、<span class="code">engineCode</span>、<span class="code">companyName</span>、<span class="code">h3yunApiVersion</span>、<span class="code">systemUserId</span>、<span class="code">apps</span> 顺序保存共享参数;应用后缀由 <span class="code">apps</span> 的 key 表示,应用对象不再重复保存 <span class="code">appSuffix</span>。</p>
                     <p>同步只保留文件变更，不会询问或自动执行 Git 提交；只有“从氚云构建项目”会询问是否提交本次构建文件。</p>
                     <p><span class="code">.gitignore</span> 和 Git 仓库也统一放在“氚云代码”目录中，多个应用共用一个 Git 仓库。</p>
                     <div class="warning">
@@ -298,7 +311,7 @@
                     多个应用如何更新 Token
                 </div>
                 <div class="step-content">
-                    <p>右键点击“氚云代码”目录，选择“更新氚云 Token”，输入一次最新 Token 即可更新所有应用共用的 Token。</p>
+                    <p>右键点击“氚云代码”目录或其下的应用文件夹，选择“更新氚云 Token”，输入一次最新 Token 即可更新所有应用共用的 Token。</p>
                 </div>
             </div>
 
