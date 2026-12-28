@@ -12,7 +12,7 @@ H3Yun CMax 是一个 VSCode 插件，用于从氚云平台拉取应用、表单�
 - `h3yun-cmax.syncProject`：从氚云同步已有本地项目，同步表单设计、代码、自动化与流程设计。
 - `h3yun-cmax.syncAllApps`：打开批量同步 Webview，勾选多个应用后逐个执行完整同步。
 - `h3yun-cmax.syncFormDesign`：分项同步，仅同步表单设计（`fields.md`）。
-- `h3yun-cmax.syncCode`：分项同步，仅同步表单与列表的前后端代码。
+- `h3yun-cmax.syncCode`：分项同步，同步表单与列表的前后端代码，以及自定义列表页 `.vue` 文件。
 - `h3yun-cmax.syncAutomation`：分项同步，仅同步自动化配置（`automation.md`）。
 - `h3yun-cmax.syncBusinessRule`：分项同步，仅同步业务规则（`business-rule.md`）。业务规则仅老版本氚云支持，新版氚云已禁用，因此不包含在“从氚云构建”和“从氚云同步”中。
 - `h3yun-cmax.syncWorkflow`：分项同步，仅同步流程设计（`workflow.md`）。
@@ -79,7 +79,7 @@ h3yun-cmax/
 
 单个应用内的流程要点：
 
-- 创建应用目录、表单目录，后缀分别为 `a`/`f` 加编码 MD5 前缀，冲突时逐步加长。
+- 创建应用目录、表单目录，后缀分别为 `a`/`f` 加编码 MD5 前缀，冲突时逐步加长；自定义列表页 `.vue` 文件后缀为 `v` 加 `viewPageId` 的 MD5 前缀，冲突规则相同。
 - 按应用菜单顺序写入表单映射，并记录分组名称 `groupPath`。
 - 已知表单的 `LoadForm` 失败会中断该应用的构建，不把“这次没取到”的表单当成已删除。
 - 单个表单处理失败只记录警告，并保留既有表单配置；该应用标记为“部分完成”，仍会出现在 Git 提交中。
@@ -100,7 +100,7 @@ h3yun-cmax/
 
 “从氚云批量同步”（`src/commands/syncAllApps.ts` + `src/ui/syncAllAppsForm.ts`）复用同一个 `handleSyncProject`，通过第三个参数传入 `codeFolderPath`、`appSuffix`、`isCancelled` 和进度回调：Webview 勾选应用后逐个串行调用，应用内部仍使用原有并发控制；Webview 关闭后 `isCancelled` 变为 `true`，同步在下一个 `throwIfCancelled()` 检查点抛出 `SyncCancelledError` 并停止后续应用。只有 Webview 关闭或取消 Token/引擎编码等批次共享前置条件才会中止整个批次；关闭冲突对话框等应用内取消只把当前应用标记为已取消并继续下一个应用。关闭差异视图不属于取消，按保留本地版本处理。批量模式不显示右下角进度通知，进度和应用级提示通过回调写回 Webview；Token/引擎编码输入和冲突选择仍使用 VS Code 原生界面。
 
-`handleSyncProject(uri?, scope?, options?)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码、自动化与流程设计）、`formDesign`（仅 `fields.md`）、`code`（仅 4 个前后端代码文件）、`automation`（仅 `automation.md`）、`workflow`（仅 `workflow.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`workflow`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。`options` 用于批量同步和外部取消，见上文“从氚云批量同步”说明。
+`handleSyncProject(uri?, scope?, options?)` 的 `scope` 参数控制本次同步范围：`all`（默认，表单设计、代码、自动化与流程设计）、`formDesign`（仅 `fields.md`）、`code`（4 个前后端代码文件及自定义列表页 `.vue` 文件）、`automation`（仅 `automation.md`）、`workflow`（仅 `workflow.md`）、`businessRule`（仅 `business-rule.md`）。右键菜单“从氚云同步”传默认值，“从氚云分项同步”下的子项分别传 `formDesign`、`code`、`automation`、`workflow`、`businessRule`；各范围共用同一套流程，只在拉取和写入文件时按范围过滤，范围外的本地文件不会被读取或覆盖。`options` 用于批量同步和外部取消，见上文“从氚云批量同步”说明。
 
 整体同步的自动化配置通过独立接口获取,直接覆盖各表单目录下的 `automation.md`,不参与代码文件冲突确认。整体同步还会按表单逐个拉取流程设计并覆盖 `workflow.md`,同样不参与冲突确认。业务规则仅老版本氚云支持,新版氚云已禁用,因此只存在于 `businessRule` 分项范围,`all` 范围不处理它。同步流程不再按应用单独弹出 Git commit 信息或自动提交,因为整个“氚云代码”目录由系统统一管理 Git；只有“从氚云构建”继续保留构建提交确认。
 
@@ -131,10 +131,10 @@ h3yun-cmax/
 5. 拉取氚云最新应用名和表单列表（`automation`、`workflow`、`businessRule` 范围跳过表单列表）。表单列表来自一次 `children` 接口调用,按节点之间的 `parentCode` 关系还原菜单树,再按接口返回顺序深度优先展开,每条表单记录其分组名称 `groupPath`。`getForms()` 会按 `FORM_REQUEST_CONCURRENCY = 10` 并发请求各表单的 `LoadForm`；已知表单（`cmax.json` 有记录）请求失败或没有表单结构时会记入失败并中断本次同步，未同步过的报表等非表单节点直接跳过。应用名以接口返回为准；接口暂时查不到名称时只提示一次警告并保留本地名称继续同步，不中断流程（名称只影响目录名）。
 6. 同步应用文件夹名；处理结构的范围还会同步表单文件夹名。同步开始时与 Token 失效重试后会各更新一次名称，两次调用失败都不终止同步。
 7. 整体同步先调用自动化接口确认远端自动化配置可用；自动化请求失败时在写入表单文件前终止本次同步，避免形成部分同步结果。同时按表单列表拉取流程设计。分项 `automation` 仍在获取表单列表前单独调用该接口；`workflow` 不获取表单列表，直接按本地已有表单目录逐批请求流程设计；`businessRule` 同理，直接按本地已有表单目录逐批请求业务规则。
-8. 按 `scope` 获取远端表单设计或代码（`getFormCodes`），不请求范围外的接口；返回值按固定键顺序构造。表单代码或列表代码接口失败时只记录失败并继续返回其余内容，不写默认模板，调用方会保留对应本地旧文件。
+8. 按 `scope` 获取远端表单设计或代码（`getFormCodes`），不请求范围外的接口；返回值按固定键顺序构造。表单代码或列表代码接口失败时只记录失败并继续返回其余内容，不写默认模板，调用方会保留对应本地旧文件。列表代码中的自定义列表页会按 `显示名称(v1a2b3c).vue` 追加到返回映射，和普通代码文件一样参与冲突检测；同时通过 `customListViewPageIds` 返回本次响应中出现的 `viewPageIds`，供写入阶段清理旧 `.vue`。
 9. 检测本次范围内本地文件与远端文件是否存在差异。
 10. 出现冲突时先弹出批量处理对话框；选择“逐个询问”后，用 VS Code 原生差异视图逐个确认。
-11. 写入用户确认后的远端内容。单个表单同步失败时保留其既有 `cmax.json` 映射，避免下次被当成已删除表单。
+11. 写入用户确认后的远端内容。列表代码成功获取且响应结构完整时，按 `customListViewPageIds`（来自列表响应的 `viewPageIds`）和 cmax.json 中的 `customListViewFiles` 历史清单清理旧 `.vue`：`viewPageId` 已消失的清单文件删除；`viewPageId` 仍在响应中且本次成功生成新文件名时，删除 `displayName` 变化后的旧文件；仍在响应中但本次未生成 vue（无可用模板或解析失败）的页面保留本地旧文件并继续登记清单。`returnData` 非数组、为空、包含非对象项或页面缺少/非法 `viewPageId` 时跳过清理，避免把解析不完整误判成页面已删除。单个表单同步失败时保留其既有 `cmax.json` 映射，避免下次被当成已删除表单。
 12. 整体同步在远端没有表单时只处理自动化配置（表单为空时不拉取流程设计），然后清理本地旧表单目录；处理结构的其他范围会清理已删除表单目录，但只有本次没有表单同步失败时才执行删除。随后更新根 `cmax.json` 中当前应用的同步时间和表单结构，`lastSyncTime` 与 `cmaxVersion` 每次同步都会刷新；`code`、`automation`、`workflow`、`businessRule` 范围保留原有表单映射。
 13. 保存节点获取失败报告。
 14. 根据最新 `cmax.json` 重写“氚云代码”根目录的 `README.md`；`automation`、`workflow`、`businessRule` 分支在获取表单列表前已返回，不会重写该文件。
@@ -189,6 +189,7 @@ h3yun-cmax/
 
 - 创建应用文件夹和表单文件夹。
 - 保存表单代码文件；写入 `fields.md` 时顺带删除旧版遗留的 `fields.json`。
+- `deleteStaleCustomListViewFiles()` 按 `cmax.json` 表单条目中的 `customListViewFiles` 历史清单清理自定义列表页 `.vue`：只删除清单里记录过的文件，不扫描目录中的其他 `.vue`；返回删除列表和下次同步要继续保存的清单。页面仍存在但本次未生成 vue 时保留并继续记录旧文件。
 - 创建和读取“氚云代码”目录下的统一 `cmax.json`，保存时按 `version → engineCode → companyName → h3yunApiVersion → systemUserId → apps` 的顺序重建根对象；空的可选字段不写入。
 - 在同步/构建时写入当前安装的插件版本号 `cmaxVersion`；`updateLastSyncTime()` 重建应用对象后会保留 `CmaxConfig` 之外的扩展字段。
 - 保存和读取“氚云代码”目录下统一的 `.h3token`。
@@ -294,7 +295,7 @@ src/services/h3yunApi.ts
 - 获取应用下的功能节点和表单列表,应用菜单只调用一次 `children` 接口,按节点间的 `parentCode` 关系识别分组节点并还原菜单树,再按接口返回顺序深度优先展开,得到与氚云应用菜单一致的表单顺序和分组名称。`getForms()` 会按 `FORM_REQUEST_CONCURRENCY = 10` 并发请求各表单的 `LoadForm`；已登记表单请求失败或没有表单结构时记入失败，交由上层中断同步，避免把本次没取到的表单当成已删除；未同步过的报表等非表单节点直接跳过。
 - 判断功能节点是否是表单。
 - 获取字段设计数据。
-- 获取表单自定义代码和列表设计器代码。`getFormCodes(formCode, scope)` 只请求范围内需要的接口（`all`、`formDesign` 取字段表，`all`、`code` 取前后端代码），返回值按固定键顺序构造；单个代码接口失败时用 `loadCustomCodeSafely()` / `loadListViewCodeSafely()` 记录到 `codeFailures` 并返回 `undefined`，不写默认模板，由同步层保留本地旧文件；只有远端成功返回空代码时才使用 `default-code/` 中的默认模板。
+- 获取表单自定义代码和列表设计器代码。`getFormCodes(formCode, scope)` 只请求范围内需要的接口（`all`、`formDesign` 取字段表，`all`、`code` 取前后端代码），返回值按固定键顺序构造；单个代码接口失败时用 `loadCustomCodeSafely()` / `loadListViewCodeSafely()` 记录到 `codeFailures` 并返回 `undefined`，不写默认模板，由同步层保留本地旧文件；只有远端成功返回空代码时才使用 `default-code/` 中的默认模板。列表响应中的自定义列表页会作为 `customViews` 附加到 `list-frontend.js` / `list-backend.cs` 之后，由同步与构建流程按文件名写入 `.vue` 文件；列表响应还会返回 `viewPageIds`，`getFormCodes` 将其转为 `customListViewPageIds`，并结合 `customListViewFiles` 清理历史清单中已删除页面或改名后遗留的旧 `.vue` 文件。`returnData` 结构不完整或 `viewPageId` 缺失/非法时 `viewPageIds` 为 `undefined`，不触发清理。自定义页面解析失败记为 `part: 'customList'`，不影响普通列表代码。
 - 获取应用下全部自动化: `getAutomations(appCode, fieldLabelIndex)` 调用 `/Automatic/OnAction` 的 `LoadTriggersByAppCode`,一次取回该应用下所有表单的自动化。
 - 获取单个表单的业务规则: `getBusinessRules(formCode)` 调用 `/Console/FormulaEventHandler/OnAction` 的 `LoadFormulaEventHandlers`,由 `businessRuleParser` 解析为 `BusinessRule[]`。
 - 获取单个表单的流程设计: `getWorkflow(formCode, formName, fieldLabelMap)` 先调用同一接口的 `GetMenuInfo`（`ReturnData.IsNeedStartWF` 为 `true` 表示流程已关闭，或 `Successful=false` + “流程节点不存在”表示从未配置流程，都直接返回 `null`），确认已开启后再调用 `Init`，由 `workflowParser` 解析为 `FormWorkflow`。
@@ -314,13 +315,13 @@ src/services/h3yunApi.ts
 
 - 表单设计：`GET /v1/formdesign/load?schemaCode=...`，取 `returnData.designContent` 生成 `fields.md`
 - 表单前后端代码：`POST /v1/codeeditor/loadcode`，body 为 `{ "schemaCode": "...", "type": 1 }`，取 `returnData.jsCode` / `returnData.behindCode`
-- 列表前后端代码：`GET /v1/view/designer/load?schemaCode=...`
+- 列表前后端代码与自定义列表页：`GET /v1/view/designer/load?schemaCode=...`。`returnData[0]` 是普通列表页，取 `javascript` / `behindCode`；第 2 项起 `customViewSetting` 是 JSON 字符串，解析后优先取 `type=1`（其次 `isDefault`）的 `templates[].template`，按 `displayName(v1a2b3c).vue` 生成 Vue 单文件组件；后缀为 `v` + `viewPageId` 的 MD5 前缀，冲突时自动增加前缀长度
 
 新版实现细节：
 
 - 维护独立的 `newLoadFormCache`、`newCustomCodeCache`；`setToken()` 与 `clearCaches()` 会同时清空继承来的缓存和这两个新版缓存。
 - 新版表单设计接口对报表、看板等非表单编码会返回 `form.designer.notExist` / `form.designer.type.failed` 或“表单不存在 / 不是正确的表单”，这些响应按“不是表单”返回给 `hasFormSchema()` 跳过，不记入失败；其他 `successful=false` 或空 `returnData` 抛 `H3YunLoadFormError`。
-- 列表设计接口 `returnData` 为空表示没有列表配置，返回空代码，由 `useDefaultCodeIfEmpty()` 使用默认模板；接口明确失败时抛错。
+- 列表设计接口 `returnData` 为空表示没有列表配置，返回空代码，由 `useDefaultCodeIfEmpty()` 使用默认模板；接口明确失败时抛错。`returnData` 有多项时，第一项仍是普通列表页，后续项解析为自定义列表页 `.vue` 文件；`customViewSetting` 解析失败、结构异常时记录到 `warnings`；`customViewSetting` 非字符串、`returnData` 结构不完整或页面缺少/非法 `viewPageId` 时也会记录，并跳过该次清理。warnings 由 `loadListViewCodeSafely()` 转为 `codeFailures` 提示用户，但不阻塞普通列表代码写入。同步与构建在写入完成后按 `customListViewPageIds` 与历史清单清理旧 `.vue`。
 
 后续确认更多新版本接口差异时，只需要在 `H3YunNewApiService` 中覆盖对应方法，不要把新版本判断散落到命令层或 parser 外层。
 
@@ -612,7 +613,7 @@ Git 操作服务，当前封装了初始化和提交逻辑。
 - 根据应用或表单编码生成稳定后缀,并在冲突时增加 MD5 前缀长度。
 - 拼接包含后缀的文件夹名。
 
-应用和表单文件夹分别使用 `a`、`f` 类型前缀加编码 MD5 前缀生成稳定后缀。默认哈希部分为 6 位,发生冲突时逐步增加长度,并通过 `cmax.json` 维护后缀和氚云编码之间的映射关系。已有配置中的旧后缀继续保留。
+应用和表单文件夹分别使用 `a`、`f` 类型前缀加编码 MD5 前缀生成稳定后缀。默认哈希部分为 6 位,发生冲突时逐步增加长度,并通过 `cmax.json` 维护后缀和氚云编码之间的映射关系。自定义列表页 `.vue` 文件使用 `v` 前缀加 `viewPageId` 的 MD5 前缀，完整映射记录在表单条目的 `customListViewFiles` 中。已有配置中的旧后缀继续保留。
 
 ### `src/utils/httpUtils.ts`
 
@@ -653,8 +654,9 @@ Token 辅助工具。
 - `H3FormField`：表单字段信息。
 - `CmaxConfig`：根 `cmax.json` 中的应用配置结构。
 - `CmaxWorkspaceConfig`：根 `cmax.json` 的统一工作区配置结构,根级包含 `engineCode`、`companyName`、`h3yunApiVersion`、`systemUserId`。
-- `CmaxFormEntry`：表单配置条目,包含表单编码、名称和可选的分组名称 `groupPath`。
-- `FileContentMap`：一个表单下各代码文件的内容映射。
+- `CmaxFormEntry`：表单配置条目,包含表单编码、名称、可选的分组名称 `groupPath`，以及可选的自定义列表页文件清单 `customListViewFiles`（`viewPageId` → 本地文件名）。
+- `FileContentMap`：一个表单下各代码文件的内容映射；键为文件名，除固定文件外允许自定义列表页的 `.vue` 文件。
+- `FormCodesResult`：一次表单代码拉取的结果，包含待写入/覆盖的 `files`、`customListViewPageIds`（来自列表响应中出现的自定义列表页 `viewPageIds`）和 `customListViewFiles`（本次成功生成的 `viewPageId` → 文件名映射）；老版接口、列表代码未获取或列表响应结构不完整时为 `undefined`。
 - `SyncScope`：同步范围,取值为 `all`、`formDesign`、`code`、`automation`、`workflow`、`businessRule`,用于分项同步时限定拉取与写入的文件。
 - `BusinessRule`、`FormBusinessRules`：业务规则的解析结果结构,字段含义见各类型注释。
 - `FormWorkflow`、`WorkflowActivity`、`WorkflowParticipant`、`WorkflowRule`：流程设计的解析结果结构，参与人与流转条件均按设计器语义建模，字段含义见各类型注释。
@@ -671,7 +673,7 @@ Token 辅助工具。
 - `functionNodeTypes.ts`：定义功能节点相关类型。
 - `sheetDesignerParser.ts`：解析表单设计器响应，判断节点是否包含表单结构，并提取字段信息。字段表按“主表 + 若干子表”输出，子表章节带子表编码和数据库表名，并合并主表 / 子表系统字段；布局类控件（`FormGridView` 由子表章节处理，`FormLayout`、`FormGroupTitle`、`FormDescription`、`FormTab` 等）不输出为字段。备注列解析选项、选项来源、公式、计算规则、统计与汇总条件、目标表单与中间表、关联填充、数据联动、数据范围限定、隐藏条件、元数据表、人员部门系统表关联等配置；隐藏条件和数据范围限定去掉公式开头的 `$.fn.` 前缀。
 - `customCodeParser.ts`：解析表单自定义代码响应。
-- `listViewDesignerParser.ts`：解析列表设计器代码响应。
+- `listViewDesignerParser.ts`：解析列表设计器代码响应。老版本取 `ReturnData.ListViewSetting`；新版取 `returnData[0]` 作为普通列表页，并从第 2 项起的 `customViewSetting` 中提取 Vue 模板，生成自定义列表页文件名；同时返回第 2 项起的全部有效 `viewPageIds`（含未生成 vue 的页面），供同步与构建清理旧文件。`customViewSetting` 解析失败或结构异常、`customViewSetting` 非字符串、`returnData` 结构不完整或页面缺少/非法 `viewPageId` 时会记录到 `warnings`；坏分组/坏模板项会跳过并提示，不影响同一配置中的有效模板。`returnData` 为空、非数组、含非对象项或任一项 `viewPageId` 缺失/非法时 `viewPageIds` 返回 `undefined`，不触发清理。
 - `automationParser.ts`：解析自动化列表响应，把触发类型、条件、执行动作翻译成可读结构，并解析字段赋值与消息内容中的字段占位符；条件组内 AND、组间 OR。
 - `businessRuleParser.ts`：解析业务规则响应，把 `FormulaEventHandlers` 转换为 `BusinessRule[]`，空值与缺失字段统一归一。
 - `workflowParser.ts`：解析流程设计响应，把 `WorkflowTemplate` 转换为 `FormWorkflow`；参与人表达式按 `+` 拆分后递归解析字段引用、固定人员/部门与 `MANAGEROF`、`RECURSIVEMANAGERSOF`、`SEARCHROLE`、`MANAGERBYLEVEL` 等函数；`WorkflowTemplate=null` 视为未开启流程。另提供 `isWorkflowDisabled` 判断 `GetMenuInfo` 的 `IsNeedStartWF`（兼容 `returnData`/`isNeedStartWF` 两种大小写）、`isWorkflowNeverStarted` 识别“从未配置过流程”的 `Successful=false` + “流程节点不存在”响应、`getWorkflowMenuInfoError` 校验其余 `Successful` 明确失败，以及只在 `IsRule`/`IsActivity` 显式为假时才剔除连线的过滤规则。
@@ -724,6 +726,7 @@ Token 辅助工具。
 │   │   ├── form-backend.cs
 │   │   ├── list-frontend.js
 │   │   ├── list-backend.cs
+│   │   ├── 自定义列表页(视图ID).vue
 │   │   ├── automation.md
 │   │   ├── workflow.md
 │   │   └── business-rule.md
@@ -746,11 +749,12 @@ Token 辅助工具。
 - 发生冲突时依次使用 MD5 前 7 位、前 8 位等更长前缀,直到生成唯一后缀。
 - 根目录 `cmax.json` 按 `version`、`engineCode`、`companyName`、`h3yunApiVersion`、`systemUserId`、`apps` 顺序记录配置;其中 `apps` 的 key 即应用目录后缀,应用对象记录应用编码、应用名称、同步时间、CMax 插件版本号、表单编码和表单名称,不再重复保存 `appSuffix`。应用目录下不再保存独立的 `cmax.json`。
 - 表单条目可带 `groupPath` 字符串,记录该表单在氚云应用菜单中的分组名称;没有该字段表示表单直接位于应用顶层。`forms` 中条目的书写顺序即氚云应用菜单顺序。旧配置中的数组形式会在读取时自动转换为字符串,多级数组用 `" / "` 连接。
+- 表单条目可带 `customListViewFiles` 对象,记录已同步的自定义列表页文件（`viewPageId` → 本地文件名）；同步和构建只删除该清单中记录过且已失效的 `.vue`，不会扫描或误删用户自建 `.vue`。
 - 本地目录只保留“应用 → 表单”两层,氚云分组不生成目录;根目录 `README.md` 负责呈现完整的三级结构。
 - `automation.md` 可由构建、整体同步或同步自动化生成,一个表单的多个自动化记录在同一个文件里,不按自动化数量拆分文件。
 - `workflow.md` 可由构建、整体同步或同步流程设计生成,一个表单的流程节点、参与人与流转条件记录在同一个文件里。
 - `business-rule.md` 只由“同步业务规则”生成,一个表单的全部业务规则记录在同一个文件里。业务规则仅老版本氚云支持,新版氚云已禁用,因此构建和整体同步不会生成该文件。
-- 根目录 `README.md` 由 `projectReadme.ts` 自动生成,构建或同步后重写;构建时随本次构建文件提交,同步时保留为待系统统一管理的文件变更。“从氚云批量同步”会在每个应用同步完成后重写。生成失败只记录警告,不影响构建或同步结果。
+- 根目录 `README.md` 由 `projectReadme.ts` 自动生成,构建、整体同步、同步表单设计或同步代码后重写;同步自动化、同步流程设计与同步业务规则不会重写。构建时随本次构建文件提交,同步时保留为待系统统一管理的文件变更。“从氚云批量同步”会在每个应用同步完成后重写。生成失败只记录警告,不影响构建或同步结果。
 - “氚云代码”目录下的 `.h3token` 保存本地 Token，不应提交到 Git。
 - “氚云代码”目录下的 `.gitignore` 由插件自动创建或更新，只追加缺失条目。
 - `failed-nodes(应用名称).md` 记录构建或同步中无法读取的节点结构,并由根目录 `.gitignore` 中的 `failed-nodes*.md` 忽略。每次处理对应应用时会先删除旧报告,只有本次失败时才重新生成；报表等 `LoadForm` 响应不包含有效表单结构的非表单节点会直接跳过,不会写入失败报告。

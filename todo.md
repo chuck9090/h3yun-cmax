@@ -43,6 +43,9 @@
 - [x] 完成新版接口对表单数据和表单代码同步的适配。
    当前 `h3yunApiVersion` 设置为 `new` 时，表单结构（`fields.md`）使用 `GET /v1/formdesign/load`，表单前后端代码使用 `POST /v1/codeeditor/loadcode`，列表前后端代码使用 `GET /v1/view/designer/load`；`legacy` 仍走老版接口。
 
+- [x] 同步自定义列表页。
+   新版列表设计器接口 `GET /v1/view/designer/load?schemaCode=...` 的 `returnData[0]` 仍是普通列表页，前后端代码继续写入 `list-frontend.js` / `list-backend.cs`；从第 2 项开始解析 `customViewSetting`，取 `templates[].template` 的 Vue 单文件组件源码，按 `displayName(v1a2b3c).vue` 写入表单目录，后缀为 `v` + `viewPageId` 的 MD5 前缀。`displayName` 变化且本次成功生成新文件时写入新文件名并清理同一 `viewPageId` 的旧文件；`viewPageId` 从响应中消失时删除本地对应 `.vue`；仍在响应中但本次未生成 vue 的页面保留旧文件。清理依据 `cmax.json` 的 `customListViewFiles` 历史清单，不扫描目录、不误删用户自建 `.vue`；`returnData` 结构不完整或缺少/非法 `viewPageId` 时跳过清理。自定义列表页解析失败或配置异常只记录为自定义列表页告警，不影响普通列表代码。
+
 - [x] 校验 Token 所属企业一致性。
    构建查询应用、开始构建、同步项目、更新 Token 前都会解码 JWT 中的 `enginecode` 并与根 `cmax.json` 的 `engineCode` 比对；不一致时构建/同步提示重新输入本项目的 Token，更新 Token 时直接拒绝保存，避免用其他企业的数据同步或清理本地文件。
 

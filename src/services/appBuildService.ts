@@ -146,7 +146,10 @@ export async function buildSingleApp(
     reporter.progress?.(`正在处理表单 ${i + 1}/${totalForms}: ${form.formName}...`);
 
     try {
-      const codes = await h3yunApi.getFormAllCodes(form.formCode, form.formName);
+      const codesResult = await h3yunApi.getFormAllCodes(form.formCode, form.formName);
+      const codes = codesResult.files;
+      const previousFormEntry = Object.values(existingFormConfig)
+        .find((entry) => entry.formCode === form.formCode);
       const { folderPath: formFolderPath, suffix: formSuffix } = fileService.createFormFolder(
         appFolderPath,
         form.formName,
@@ -154,11 +157,25 @@ export async function buildSingleApp(
         usedFormMappings
       );
       fileService.saveFormCodes(formFolderPath, codes);
+      // 与同步保持一致：仅清理上次清单中记录的自定义列表页 .vue。
+      let nextCustomListViewFiles = previousFormEntry?.customListViewFiles;
+      if (codesResult.customListViewPageIds && codesResult.customListViewFiles) {
+        const cleanupResult = fileService.deleteStaleCustomListViewFiles(
+          formFolderPath,
+          previousFormEntry?.customListViewFiles,
+          codesResult.customListViewPageIds,
+          codesResult.customListViewFiles
+        );
+        nextCustomListViewFiles = Object.keys(cleanupResult.remaining).length > 0
+          ? cleanupResult.remaining
+          : undefined;
+      }
 
       formsRecord[formSuffix] = {
         formCode: form.formCode,
         formName: form.formName,
-        ...(form.groupPath ? { groupPath: form.groupPath } : {})
+        ...(form.groupPath ? { groupPath: form.groupPath } : {}),
+        ...(nextCustomListViewFiles ? { customListViewFiles: nextCustomListViewFiles } : {})
       };
     } catch (error) {
       console.error(`处理表单 "${form.formName}" 失败:`, error);
@@ -251,7 +268,17 @@ export async function buildSingleApp(
   fileService.saveFailedNodesReport(codeFolderPath, application.appName, []);
 
   // 本应用的代码失败记录已用完,清空避免累积到下一个应用。
-  h3yunApi.consumeCodeFailures();
+  // 固定代码文件的失败已由 getFormAllCodes 抛出并在表单级提示；
+  // 这里只补充自定义列表页解析失败，避免构建时静默漏掉 .vue 文件。
+  const codeFailures = h3yunApi.consumeCodeFailures();
+  const customListFailureForms = Array.from(new Set(
+    codeFailures
+      .filter((failure) => failure.part === 'customList')
+      .map((failure) => failure.formName || failure.formCode)
+  ));
+  if (customListFailureForms.length > 0) {
+    reportWarning(`以下表单的自定义列表页存在解析告警，请检查对应 .vue 文件: ${customListFailureForms.join('、')}`);
+  }
 
   return {
     appFolderPath,

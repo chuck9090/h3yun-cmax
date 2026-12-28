@@ -33,7 +33,7 @@ class H3YunApiFacade {
     return this.service.consumeLoadFormFailures();
   }
 
-  consumeCodeFailures(): Array<{ formCode: string; formName?: string; part: 'form' | 'list'; error: string }> {
+  consumeCodeFailures(): Array<{ formCode: string; formName?: string; part: 'form' | 'list' | 'customList'; error: string }> {
     return this.service.consumeCodeFailures();
   }
 

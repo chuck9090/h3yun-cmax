@@ -6,6 +6,60 @@ const INVALID_FOLDER_NAME_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
 export const CODE_FOLDER_NAME = '氚云代码';
 
 /**
+ * viewPageId 会拼进本地文件名，禁止路径分隔符、文件名非法字符和括号分隔符。
+ */
+const INVALID_VIEW_PAGE_ID_CHARS = /[<>:"/\\|?*()\x00-\x1F]/;
+
+/**
+ * 校验并规范化 viewPageId，含文件名非法字符时返回 undefined。
+ * viewPageId 由接口保证可作文件名，这里只做路径安全兜底。
+ */
+export function normalizeViewPageId(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const normalized = value.trim();
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.endsWith('.')) {
+    return undefined;
+  }
+  return INVALID_VIEW_PAGE_ID_CHARS.test(normalized) ? undefined : normalized;
+}
+
+/**
+ * 生成自定义列表页 .vue 文件名：显示名称(v + viewPageId 的 MD5 前缀).vue。
+ * 与表单文件夹一致，后缀冲突时自动增加 MD5 前缀长度。
+ */
+export function buildCustomListViewFileName(
+  name: string,
+  viewPageId: string,
+  existingMappings: Map<string, string>
+): string {
+  const suffix = generateCodeSuffix('v', viewPageId, existingMappings);
+  return `${sanitizeFolderName(name)}(${suffix}).vue`;
+}
+
+/**
+ * 从自定义列表页 .vue 文件名中提取后缀（如 v1a2b3c）。
+ */
+export function getCustomListViewSuffix(fileName: string): string | undefined {
+  const match = /\(v([0-9a-z]{6,32})\)\.vue$/i.exec(fileName);
+  return match ? `v${match[1].toLowerCase()}` : undefined;
+}
+
+/**
+ * 判断 .vue 文件名是否属于指定 viewPageId。
+ * 文件名中的后缀必须等于 v + viewPageId 的 MD5 前缀，用于安全清理历史清单文件。
+ */
+export function isCustomListViewFileNameFor(fileName: string, viewPageId: string): boolean {
+  const suffix = getCustomListViewSuffix(fileName);
+  if (!suffix) {
+    return false;
+  }
+  const hash = createHash('md5').update(viewPageId, 'utf8').digest('hex');
+  return suffix.slice(1) === hash.slice(0, suffix.length - 1);
+}
+
+/**
  * 清理文件夹名称中不支持的字符
  * @param name 原始显示名称
  */

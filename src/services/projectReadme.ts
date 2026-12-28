@@ -91,7 +91,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
     lines.push(`> 所属企业：${config.companyName}`);
     lines.push('');
   }
-  lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表、前后端代码以及自动化与流程说明，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
+  lines.push('本目录由 H3Yun CMax 插件从氚云平台构建或同步生成，包含项目中所有氚云应用的字段表、前后端代码、自定义列表页以及自动化与流程说明，可作为 Git 仓库和 AI 辅助开发的统一代码视图。');
   lines.push('本文件由插件自动生成，在“从氚云构建项目”“从氚云同步”“同步表单设计”或“同步代码”后按最新结构重写；“从氚云批量同步”会在每个应用同步完成后重写。请勿手工修改；同步自动化、同步流程设计与同步业务规则不会重写本文件。');
   lines.push('');
   lines.push('使用 AI 辅助开发时，请先阅读“五、AI 辅助资源（技能与 MCP）”，按说明查阅氚云搭建技能、调用 SQL 查询 MCP。');
@@ -113,6 +113,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('│   │   ├── form-backend.cs       # 表单后端代码');
   lines.push('│   │   ├── list-frontend.js      # 列表前端代码');
   lines.push('│   │   ├── list-backend.cs       # 列表后端代码');
+  lines.push('│   │   ├── 自定义列表页(视图ID).vue # 自定义列表页的 Vue 单文件组件（新版接口）');
   lines.push('│   │   ├── automation.md         # 自动化配置（构建、整体同步或“同步自动化”后生成）');
   lines.push('│   │   ├── workflow.md           # 流程设计（构建、整体同步或“同步流程设计”后生成）');
   lines.push('│   │   └── business-rule.md      # 业务规则（“同步业务规则”后生成，仅老版本氚云支持）');
@@ -122,6 +123,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('');
   lines.push('- 应用目录、表单目录名称后面的 `(a1a2b3c)`、`(f1a2b3c)` 是由氚云编码计算出的稳定后缀，用于避免同名目录冲突；完整对应关系记录在 `cmax.json` 中。');
   lines.push('- 本地目录只保留“应用 → 表单”两层：氚云系统中的“分组”不会生成文件夹，同一应用下的所有表单目录都直接放在应用目录下。');
+  lines.push('- 新版接口中如果列表存在自定义列表页且能取到可用模板，每个页面会生成一个 `显示名称(v1a2b3c).vue` 的 Vue 单文件组件（后缀为 `v` + `viewPageId` 的 MD5 前缀）；普通列表页的前后端代码仍写入 `list-frontend.js` 与 `list-backend.cs`。displayName 变化且本次成功生成新文件时，构建或同步会写入新文件名并清理旧文件；viewPageId 从接口响应中消失后，对应 `.vue` 会被删除；仍在响应中但本次未生成 vue 的页面会保留旧文件。清理只针对 `cmax.json` 的 `customListViewFiles` 中记录过的历史文件，不会删除用户自建的 `.vue`。');
   lines.push('- `automation.md` 可由构建、整体同步或“同步自动化”生成；一个表单的多个自动化都记录在同一个文件里，不会为每个自动化单独建文件。');
   lines.push('- `workflow.md` 可由构建、整体同步或“同步流程设计”生成；按节点与连线呈现流程节点、参与人（部门/人员/角色/表单字段/函数查找）、流转条件与分支。');
   lines.push('- `business-rule.md` 只在执行“从氚云分项同步 → 同步业务规则”后生成；业务规则仅老版本氚云支持，新版氚云已禁用该功能。');
@@ -151,7 +153,10 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('        "f1a2b3c": {');
   lines.push('          "formCode": "表单编码",');
   lines.push('          "formName": "表单名称",');
-  lines.push('          "groupPath": "分组名称"');
+  lines.push('          "groupPath": "分组名称",');
+  lines.push('          "customListViewFiles": {');
+  lines.push('            "viewPageId": "显示名称(v1a2b3c).vue"');
+  lines.push('          }');
   lines.push('        }');
   lines.push('      }');
   lines.push('    }');
@@ -168,6 +173,7 @@ export function buildProjectReadmeContent(config: CmaxWorkspaceConfig): string {
   lines.push('- `cmaxVersion`：执行构建或同步时写入的 CMax 插件版本号。');
   lines.push('- `forms`：以表单目录后缀（如 `f1a2b3c`）为 key 的表单配置映射；对象的书写顺序即氚云应用菜单中的表单顺序。');
   lines.push('- `groupPath`：表单在应用菜单中的分组名称；没有该字段表示表单直接位于应用顶层。');
+  lines.push('- `customListViewFiles`：已同步的自定义列表页文件清单（`viewPageId` → 本地文件名）；同步和构建时只据此清理插件自己生成的旧 `.vue`，不会删除用户自建的 `.vue` 文件。');
   lines.push('');
   lines.push('`cmax.json` 不包含 Token，可以提交到 Git，供团队共享项目结构。修改目录或表单结构后，插件会在下次同步时自动更新。');
   lines.push('');

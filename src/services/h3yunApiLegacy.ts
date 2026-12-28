@@ -5,7 +5,9 @@ import {
   H3Application,
   H3Form,
   BusinessRule,
+  CodeFileKey,
   FileContentMap,
+  FormCodesResult,
   SyncScope
 } from '../types';
 import {
@@ -75,7 +77,7 @@ const loadFormCache = new Map<string, SheetDesignerLoadFormResponse>();
 const customCodeCache = new Map<string, FormCustomCode>();
 const listViewCodeCache = new Map<string, ListViewCode>();
 const loadFormFailures: Array<{ code: string; name: string; error: string }> = [];
-const codeFailures: Array<{ formCode: string; formName?: string; part: 'form' | 'list'; error: string }> = [];
+const codeFailures: Array<{ formCode: string; formName?: string; part: 'form' | 'list' | 'customList'; error: string }> = [];
 
 /**
  * 表单结构接口错误。
@@ -92,7 +94,7 @@ function isReportNode(node: H3FunctionNode): boolean {
   return /报表/.test(node.displayName);
 }
 
-function readDefaultCode(filename: keyof Omit<FileContentMap, 'fields.md'>): string {
+function readDefaultCode(filename: CodeFileKey): string {
   const defaultCodePath = path.resolve(__dirname, '..', 'default-code', filename);
 
   if (!fs.existsSync(defaultCodePath)) {
@@ -103,7 +105,7 @@ function readDefaultCode(filename: keyof Omit<FileContentMap, 'fields.md'>): str
 }
 
 function useDefaultCodeIfEmpty(
-  filename: keyof Omit<FileContentMap, 'fields.md'>,
+  filename: CodeFileKey,
   content: string,
   formCode: string
 ): string {
@@ -217,7 +219,7 @@ export class H3YunLegacyApiService {
    * 获取并清空代码请求失败记录。
    * 代码接口失败时不写入默认模板，调用方据此保留本地旧文件并提示用户。
    */
-  consumeCodeFailures(): Array<{ formCode: string; formName?: string; part: 'form' | 'list'; error: string }> {
+  consumeCodeFailures(): Array<{ formCode: string; formName?: string; part: 'form' | 'list' | 'customList'; error: string }> {
     const failures = [...codeFailures];
     codeFailures.length = 0;
     return failures;
@@ -793,13 +795,13 @@ export class H3YunLegacyApiService {
    * @param formCode 表单编码
    * @param scope 同步范围
    * @param formName 表单名称,用于 fields.md 标题兜底
-   * @returns 本次范围内需要写入的文件内容映射
+   * @returns 本次范围内需要写入的文件内容，以及列表响应中出现的自定义列表页 viewPageId
    */
   async getFormCodes(
     formCode: string,
     scope: SyncScope = 'all',
     formName?: string
-  ): Promise<Partial<FileContentMap>> {
+  ): Promise<FormCodesResult> {
     const fieldsTask = (scope === 'formDesign' || scope === 'all')
       ? this.getFormFields(formCode, formName)
       : Promise.resolve(undefined);
@@ -815,6 +817,8 @@ export class H3YunLegacyApiService {
 
     // 按固定顺序输出,范围外的键不写入,由调用方跳过。
     const codes: Partial<FileContentMap> = {};
+    let customListViewPageIds: string[] | undefined;
+    let customListViewFiles: Record<string, string> | undefined;
 
     if (fields !== undefined) {
       codes['fields.md'] = fields;
@@ -829,6 +833,19 @@ export class H3YunLegacyApiService {
       if (listViewCode) {
         codes['list-frontend.js'] = useDefaultCodeIfEmpty('list-frontend.js', listViewCode.listFrontendCode, formCode);
         codes['list-backend.cs'] = useDefaultCodeIfEmpty('list-backend.cs', listViewCode.listBackendCode, formCode);
+        // 普通列表页仍写入 list-frontend.js / list-backend.cs；
+        // 第 2 项起的自定义列表页按「显示名称(v1a2b3c).vue」单独落盘，后缀由 viewPageId 的 MD5 生成。
+        for (const customView of listViewCode.customViews) {
+          codes[customView.fileName] = customView.content;
+        }
+        // 老版接口或列表响应结构不完整时，viewPageIds 为 undefined，不触发本地清理。
+        if (listViewCode.viewPageIds) {
+          customListViewPageIds = listViewCode.viewPageIds;
+          customListViewFiles = {};
+          for (const customView of listViewCode.customViews) {
+            customListViewFiles[customView.viewPageId] = customView.fileName;
+          }
+        }
       }
     }
 
@@ -839,7 +856,7 @@ export class H3YunLegacyApiService {
       throw new Error(`未知的同步范围: ${scope}`);
     }
 
-    return codes;
+    return { files: codes, customListViewPageIds, customListViewFiles };
   }
 
   /**
@@ -861,7 +878,13 @@ export class H3YunLegacyApiService {
    */
   private async loadListViewCodeSafely(formCode: string, formName?: string): Promise<ListViewCode | undefined> {
     try {
-      return await this.loadListViewCode(formCode);
+      const listViewCode = await this.loadListViewCode(formCode);
+      // 自定义列表页解析失败不影响普通列表代码，但要记录失败，
+      // 让同步结果提示用户哪些自定义页面本次没有生成 vue 文件。
+      for (const warning of listViewCode.warnings) {
+        codeFailures.push({ formCode, formName, part: 'customList', error: warning });
+      }
+      return listViewCode;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`获取表单 "${formName || formCode}" 列表代码失败: ${message}`);
@@ -873,10 +896,14 @@ export class H3YunLegacyApiService {
   /**
    * 获取表单的所有代码内容
    * @param formCode 表单编码
-   * @returns 所有代码内容的映射
+   * @returns 所有代码内容的映射及自定义列表页 viewPageId 列表
    */
-  async getFormAllCodes(formCode: string, formName?: string): Promise<FileContentMap> {
-    const codes = await this.getFormCodes(formCode, 'all', formName);
+  async getFormAllCodes(
+    formCode: string,
+    formName?: string
+  ): Promise<FormCodesResult & { files: FileContentMap }> {
+    const result = await this.getFormCodes(formCode, 'all', formName);
+    const codes = result.files;
 
     // 只校验键是否补齐,允许内容为空字符串(远端确实可能没有代码)。
     if (codes['fields.md'] === undefined
@@ -886,12 +913,18 @@ export class H3YunLegacyApiService {
       || codes['list-backend.cs'] === undefined) {
       const failures = codeFailures.filter((failure) => failure.formCode === formCode);
       const detail = failures.length > 0
-        ? `: ${failures.map((failure) => `${failure.part === 'form' ? '表单代码' : '列表代码'} - ${failure.error}`).join('；')}`
+        ? `: ${failures.map((failure) => `${failure.part === 'form'
+          ? '表单代码'
+          : (failure.part === 'list' ? '列表代码' : '自定义列表页代码')} - ${failure.error}`).join('；')}`
         : '';
       throw new Error(`获取表单 ${formCode} 的完整代码失败${detail}`);
     }
 
-    return codes as FileContentMap;
+    return {
+      files: codes as FileContentMap,
+      customListViewPageIds: result.customListViewPageIds,
+      customListViewFiles: result.customListViewFiles
+    };
   }
 
   /**

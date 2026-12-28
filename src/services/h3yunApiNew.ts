@@ -1,21 +1,13 @@
 import { H3YunLegacyApiService, H3YunLoadFormError } from './h3yunApiLegacy';
-import { ListViewCode } from '../parsers/listViewDesignerParser';
+import {
+  ListViewCode,
+  NewListViewDesignerResponse,
+  parseNewListViewCode
+} from '../parsers/listViewDesignerParser';
 import { SheetDesignerLoadFormResponse } from '../parsers/sheetDesignerParser';
 import { FormCustomCode } from '../parsers/customCodeParser';
 import { get, post, parseJsonResponse } from '../utils/httpUtils';
 import { buildUrl, getAuthHeaders, ensureSuccessfulStatus } from './h3yunApiLegacy';
-
-/**
- * 新版本列表设计器接口响应
- */
-interface NewListViewDesignerResponse {
-  successful?: boolean;
-  returnData?: Array<{
-    javascript?: string | null;
-    behindCode?: string | null;
-    [key: string]: unknown;
-  }>;
-}
 
 /**
  * 新版本表单代码编辑器接口响应
@@ -159,22 +151,8 @@ export class H3YunNewApiService extends H3YunLegacyApiService {
     ensureSuccessfulStatus(response.statusCode, '获取列表代码');
     const apiResponse = parseJsonResponse<NewListViewDesignerResponse>(response);
 
-    if (apiResponse.successful === false) {
-      throw new Error('获取列表代码失败: 接口返回失败');
-    }
-    if (!apiResponse.returnData || apiResponse.returnData.length === 0) {
-      // 没有列表设计配置时返回空代码，交由 useDefaultCodeIfEmpty 生成默认模板。
-      return {
-        listFrontendCode: '',
-        listBackendCode: ''
-      };
-    }
-
-    const data = apiResponse.returnData[0];
-    return {
-      listFrontendCode: data.javascript || '',
-      listBackendCode: data.behindCode || ''
-    };
+    // 普通列表页取 returnData[0]；第 2 项起由 parser 解析为自定义列表页 .vue 文件。
+    return parseNewListViewCode(apiResponse);
   }
 }
 

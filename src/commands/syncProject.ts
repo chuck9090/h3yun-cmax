@@ -3,7 +3,7 @@ import * as path from 'path';
 import { h3yunApi } from '../services/h3yunApi';
 import { fileService } from '../services/fileService';
 import { saveProjectReadme } from '../services/projectReadme';
-import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, SyncScope, BusinessRule, FormWorkflow } from '../types';
+import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FormCodesResult, SyncScope, BusinessRule, FormWorkflow } from '../types';
 import { collectAllFieldLabels } from '../services/fieldLabelService';
 import { writeAutomationFiles } from '../services/automationSync';
 import { writeBusinessRuleFiles } from '../services/businessRuleSync';
@@ -1091,12 +1091,12 @@ export async function handleSyncProject(
           return !!entry && !!findFormFolderBySuffix(appFolderPath, entry.suffix);
         });
 
-        const formCodesMap = new Map<string, Partial<FileContentMap>>();
+        const formCodesMap = new Map<string, FormCodesResult>();
         await mapWithConcurrency(targetForms, FORM_REQUEST_CONCURRENCY, async (form) => {
           try {
             throwIfCancelled();
-            const codes = await h3yunApi.getFormCodes(form.formCode, scope, form.formName);
-            formCodesMap.set(form.formCode, codes);
+            const codesResult = await h3yunApi.getFormCodes(form.formCode, scope, form.formName);
+            formCodesMap.set(form.formCode, codesResult);
           } catch (error) {
             if (error instanceof SyncCancelledError) {
               throw error;
@@ -1116,10 +1116,10 @@ export async function handleSyncProject(
             : findFormFolderBySuffix(appFolderPath, existingEntry.suffix);
           if (!formFolderPath) continue;
 
-          const codes = formCodesMap.get(form.formCode);
-          if (!codes) continue;
+          const codesResult = formCodesMap.get(form.formCode);
+          if (!codesResult) continue;
 
-          for (const [filename, remoteContent] of Object.entries(codes)) {
+          for (const [filename, remoteContent] of Object.entries(codesResult.files)) {
             // 字段表不参与冲突检测,同步时直接覆盖
             if (filename === 'fields.md' || remoteContent === undefined) continue;
 
@@ -1197,10 +1197,11 @@ export async function handleSyncProject(
                 || path.join(appFolderPath, buildFolderName(existingEntry.entry.formName, formSuffix));
             }
 
-            const codes = formCodesMap.get(form.formCode);
-            if (!codes) {
+            const codesResult = formCodesMap.get(form.formCode);
+            if (!codesResult) {
               throw new Error(`无法获取${fetchLabel}`);
             }
+            const codes = codesResult.files;
 
             if (!existingEntry) {
               const result = fileService.createFormFolder(
@@ -1245,10 +1246,38 @@ export async function handleSyncProject(
               }
             }
 
+            // 列表代码成功获取时，仅清理上次清单中记录的自定义列表页 .vue：
+            // viewPageId 已不在响应中时删除对应文件；
+            // viewPageId 仍在响应且本次成功生成新文件名时，删除 displayName 变化后的旧文件；
+            // 仍在响应但本次未生成 vue（无可用模板或解析失败）的页面保留本地旧文件并继续登记到清单。
+            let nextCustomListViewFiles = existingEntry?.entry.customListViewFiles;
+            if (codesResult.customListViewPageIds && codesResult.customListViewFiles) {
+              const cleanupResult = fileService.deleteStaleCustomListViewFiles(
+                formFolderPath,
+                existingEntry?.entry.customListViewFiles,
+                codesResult.customListViewPageIds,
+                codesResult.customListViewFiles
+              );
+              nextCustomListViewFiles = Object.keys(cleanupResult.remaining).length > 0
+                ? cleanupResult.remaining
+                : undefined;
+            }
+
+            // “同步代码”等不处理结构的范围会直接沿用 config.forms 写回 cmax.json，
+            // 因此这里同步更新既有条目的自定义列表页清单。
+            if (existingEntry) {
+              if (nextCustomListViewFiles) {
+                existingEntry.entry.customListViewFiles = nextCustomListViewFiles;
+              } else {
+                delete existingEntry.entry.customListViewFiles;
+              }
+            }
+
             updatedFormsRecord[formSuffix] = {
               formCode: form.formCode,
               formName: form.formName,
-              ...(form.groupPath ? { groupPath: form.groupPath } : {})
+              ...(form.groupPath ? { groupPath: form.groupPath } : {}),
+              ...(nextCustomListViewFiles ? { customListViewFiles: nextCustomListViewFiles } : {})
             };
 
             successCount++;
@@ -1345,9 +1374,15 @@ export async function handleSyncProject(
         const workflowText = workflowSummary && workflowFetchResult
           ? `, 流程: ${countEnabledWorkflows(workflowFetchResult.workflowsByFormCode)}`
           : '';
-        const codeFailureFormCount = new Set(codeFailures.map((failure) => failure.formCode)).size;
+        const standardCodeFailures = codeFailures.filter((failure) => failure.part !== 'customList');
+        const customListFailures = codeFailures.filter((failure) => failure.part === 'customList');
+        const codeFailureFormCount = new Set(standardCodeFailures.map((failure) => failure.formCode)).size;
+        const customListFailureFormCount = new Set(customListFailures.map((failure) => failure.formCode)).size;
         const codeFailureSummary = codeFailureFormCount > 0 ? `, 代码获取失败: ${codeFailureFormCount}` : '';
-        const summary = `【${config.appName}】${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${workflowText}${codeFailureSummary}`;
+        const customListFailureSummary = customListFailureFormCount > 0
+          ? `, 自定义列表页告警: ${customListFailureFormCount}`
+          : '';
+        const summary = `【${config.appName}】${completionPrefix} 成功: ${successCount}, 失败: ${failCount}, 总计: ${totalForms}${skippedSummary}${deletedSummary}${automationText}${workflowText}${codeFailureSummary}${customListFailureSummary}`;
 
         // 用户在差异预览里点过“放弃确认”:差异文件全部保留本地版本,需要明确引导重新同步并统一处理
         const conflictSkipCount = conflictSession.skippedBySession;
@@ -1366,7 +1401,7 @@ export async function handleSyncProject(
           reportInfo(summary);
         } else {
           const codeFailureGroups = new Map<string, { name: string; parts: Set<string> }>();
-          codeFailures.forEach((failure) => {
+          standardCodeFailures.forEach((failure) => {
             const key = failure.formCode;
             const group = codeFailureGroups.get(key) || {
               name: failure.formName || failure.formCode,
@@ -1380,12 +1415,27 @@ export async function handleSyncProject(
               .map((group) => `${group.name}（${Array.from(group.parts).join('、')}）`)
               .join('\n')}`
             : '';
+          const customListFailureGroups = new Map<string, { name: string; errors: string[] }>();
+          customListFailures.forEach((failure) => {
+            const key = failure.formCode;
+            const group = customListFailureGroups.get(key) || {
+              name: failure.formName || failure.formCode,
+              errors: []
+            };
+            group.errors.push(failure.error);
+            customListFailureGroups.set(key, group);
+          });
+          const customListFailureDetail = customListFailureGroups.size > 0
+            ? `\n\n以下表单的自定义列表页存在解析告警，请检查对应 .vue 文件是否正确生成或保留（普通列表代码不受影响）:\n${Array.from(customListFailureGroups.values())
+              .map((group) => `${group.name}（${group.errors.join('；')}）`)
+              .join('\n')}`
+            : '';
           const workflowFailureDetail = workflowFetchResult && workflowFetchResult.failures.length > 0
             ? `\n\n以下表单的流程设计获取失败，本地 workflow.md 保持原样:\n${workflowFetchResult.failures
               .map((failure) => failure.formName || failure.formCode)
               .join('\n')}`
             : '';
-          reportWarning(`${summary}${codeFailureDetail}${workflowFailureDetail}`);
+          reportWarning(`${summary}${codeFailureDetail}${customListFailureDetail}${workflowFailureDetail}`);
         }
       } catch (error) {
         if (error instanceof SyncCancelledError) {

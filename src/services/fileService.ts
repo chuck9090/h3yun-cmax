@@ -1,7 +1,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { folderExists, createFolder, generateCodeSuffix, buildFolderName, sanitizeFolderName } from '../utils/folderUtils';
+import {
+  folderExists,
+  createFolder,
+  generateCodeSuffix,
+  buildFolderName,
+  sanitizeFolderName,
+  isCustomListViewFileNameFor
+} from '../utils/folderUtils';
 import { CmaxConfig, CmaxFormEntry, CmaxWorkspaceConfig, FileContentMap, H3YunApiVersion } from '../types';
 
 const CMAX_CONFIG_FILENAME = 'cmax.json';
@@ -212,6 +219,91 @@ export class FileService {
       const filePath = path.join(formFolderPath, filename);
       this.saveFile(filePath, content);
     }
+  }
+
+  /**
+   * 清理本地已不存在的自定义列表页 .vue 文件，并返回下次同步应记录的生成清单。
+   *
+   * 只删除 `previousFiles` 清单中记录的文件，不扫描目录里的其他 .vue，
+   * 避免误删用户自建的 Vue 组件。
+   *
+   * - viewPageId 不在本次响应中的清单文件删除；
+   * - viewPageId 仍在响应中，且本次已为该 viewPageId 生成新文件名时，删除 displayName 变化后的旧文件；
+   * - viewPageId 仍在响应中但本次未生成 vue（如 customViewSetting 为空或解析失败）时保留旧文件，并继续记录到清单。
+   *
+   * @param formFolderPath 表单目录路径
+   * @param previousFiles 上次记录的自定义列表页文件（viewPageId -> 文件名）
+   * @param presentViewPageIds 本次列表响应中出现的全部自定义列表页 viewPageId
+   * @param currentFiles 本次成功生成的自定义列表页文件（viewPageId -> 文件名）
+   * @returns 被删除的文件名列表，以及下次同步应保存的生成清单
+   */
+  deleteStaleCustomListViewFiles(
+    formFolderPath: string,
+    previousFiles: Record<string, string> | undefined,
+    presentViewPageIds: string[],
+    currentFiles: Record<string, string>
+  ): { removed: string[]; remaining: Record<string, string> } {
+    const presentIds = new Set(presentViewPageIds.map((viewPageId) => viewPageId.toLowerCase()));
+    const currentFileById = new Map<string, string>();
+    for (const [viewPageId, fileName] of Object.entries(currentFiles)) {
+      currentFileById.set(viewPageId.toLowerCase(), fileName);
+    }
+
+    // 计算下次同步要保留的清单：本次生成的新文件优先；
+    // 页面仍在响应但本次未生成 vue 时，沿用上次清单中的文件。
+    const remaining: Record<string, string> = {};
+    for (const viewPageId of presentViewPageIds) {
+      const key = viewPageId.toLowerCase();
+      const currentFileName = currentFileById.get(key);
+      if (currentFileName) {
+        remaining[viewPageId] = currentFileName;
+        continue;
+      }
+      const previousEntry = previousFiles
+        ? Object.entries(previousFiles).find(([previousId]) => previousId.toLowerCase() === key)
+        : undefined;
+      if (previousEntry && previousEntry[1] && path.basename(previousEntry[1]) === previousEntry[1]) {
+        remaining[viewPageId] = previousEntry[1];
+      }
+    }
+
+    const removed: string[] = [];
+    if (!previousFiles || !folderExists(formFolderPath)) {
+      return { removed, remaining };
+    }
+
+    for (const [previousId, previousFileName] of Object.entries(previousFiles)) {
+      if (!previousFileName || path.basename(previousFileName) !== previousFileName) {
+        continue;
+      }
+      // 防御被手工改写的 cmax.json：只删除文件名后缀与清单 key 匹配的文件。
+      if (!isCustomListViewFileNameFor(previousFileName, previousId)) {
+        continue;
+      }
+
+      const key = previousId.toLowerCase();
+      const currentFileName = currentFileById.get(key);
+      const wasRemoved = !presentIds.has(key);
+      // Windows 文件名大小写不敏感：只改大小写时写在同一个物理文件上，不能当旧文件删除。
+      const wasRenamed = !!currentFileName
+        && currentFileName.toLowerCase() !== previousFileName.toLowerCase();
+      if (!wasRemoved && !wasRenamed) {
+        continue;
+      }
+
+      const localPath = path.join(formFolderPath, previousFileName);
+      if (!this.fileExists(localPath)) {
+        continue;
+      }
+      try {
+        this.deleteFileIfExists(localPath);
+        removed.push(previousFileName);
+      } catch (error) {
+        // 清理旧文件是附带动作，单个文件删除失败不应让整个表单同步失败。
+        console.warn(`删除旧自定义列表页文件失败: ${previousFileName}`, error);
+      }
+    }
+    return { removed, remaining };
   }
 
   /**

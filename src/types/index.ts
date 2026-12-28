@@ -60,6 +60,11 @@ export interface CmaxFormEntry {
   formCode: string;      // 表单编码
   formName: string;      // 表单名称
   groupPath?: string;    // 表单在应用中的分组名称,为空表示直接位于应用顶层
+  /**
+   * 已同步的自定义列表页文件：viewPageId -> 本地文件名。
+   * 仅用于后续同步时清理插件自己生成的文件，避免误删用户自建的 .vue。
+   */
+  customListViewFiles?: Record<string, string>;
 }
 
 /**
@@ -78,14 +83,36 @@ export interface ApiResponse<T = unknown> {
 export type ProgressCallback = (message: string, progress: number) => void;
 
 /**
- * 文件内容映射
+ * 同步生成的固定代码文件名
  */
-export interface FileContentMap {
+export type CodeFileKey =
+  | 'form-frontend.js'
+  | 'form-backend.cs'
+  | 'list-frontend.js'
+  | 'list-backend.cs';
+
+/**
+ * 文件内容映射
+ * 键为表单目录下的文件名。除固定文件外，还包含自定义列表页的 .vue 文件。
+ */
+export type FileContentMap = Record<string, string> & {
   'fields.md': string;
-  'form-frontend.js': string;
-  'form-backend.cs': string;
-  'list-frontend.js': string;
-  'list-backend.cs': string;
+} & Record<CodeFileKey, string>;
+
+/**
+ * 一次表单代码拉取的结果。
+ */
+export interface FormCodesResult {
+  /** 本次需要写入或覆盖的文件内容，键为文件名。 */
+  files: Partial<FileContentMap>;
+  /**
+   * 本次列表接口响应中出现的自定义列表页 viewPageId（含未生成 vue 的页面）。
+   * 列表代码未获取（例如只同步表单设计或列表接口失败）时为 undefined，
+   * 调用方据此决定是否清理本地已不存在的自定义列表页文件。
+   */
+  customListViewPageIds?: string[];
+  /** 本次成功生成的自定义列表页文件：viewPageId -> 文件名。 */
+  customListViewFiles?: Record<string, string>;
 }
 
 /**
